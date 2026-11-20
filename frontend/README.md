@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-The **Start Monitoring** button calls the Python camera service and displays its MJPEG stream in the camera panel. **Stop Monitoring** stops the camera and releases it.
+The **Start Monitoring** button calls the Python camera service and displays its MJPEG stream in the camera panel. The stream includes live YOLO boxes, labels, and confidence scores from the existing trained models. **Stop Monitoring** stops the camera and releases it.
 
 The stream URL changes on every start (for example, `?session=1`, `?session=2`) so the browser opens a fresh MJPEG connection instead of showing a cached/frozen frame after a restart.
 
@@ -40,4 +40,4 @@ VITE_CAMERA_API_URL=http://127.0.0.1:8000
 npm run build
 ```
 
-PPE/YOLO detection is not implemented yet; statistics and violations are still sample data.
+PPE/YOLO detection is drawn directly on the video stream. The dashboard statistics and violation list are still sample data and are not yet driven by the detector.

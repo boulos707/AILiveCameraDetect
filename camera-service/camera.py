@@ -7,12 +7,14 @@ from typing import Optional
 import cv2
 
 from config import CameraConfig
+from detector import DetectionResult, PPEDetector, annotate_frame
 from errors import (
     CameraAlreadyRunningError,
     CameraNotRunningError,
     CameraReadError,
     CameraServiceError,
     CameraUnavailableError,
+    DetectionError,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,8 +23,9 @@ logger = logging.getLogger(__name__)
 class CameraManager:
     """Owns the webcam in a background thread and exposes the latest frame."""
 
-    def __init__(self, config: CameraConfig) -> None:
+    def __init__(self, config: CameraConfig, detector: PPEDetector | None = None) -> None:
         self.config = config
+        self.detector = detector
         self._condition = threading.Condition()
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
@@ -38,6 +41,10 @@ class CameraManager:
         self._last_error: Optional[str] = None
         self._start_error: Optional[Exception] = None
         self._session_id = 0
+        self._detection_thread: Optional[threading.Thread] = None
+        self._raw_frame = None
+        self._last_detection = DetectionResult()
+        self._detection_error: Optional[str] = None
 
     @property
     def is_running(self) -> bool:
@@ -77,6 +84,10 @@ class CameraManager:
             self._frame_id = 0
             self._latest_frame = None
             self._latest_jpeg = None
+            self._raw_frame = None
+            self._detection_thread = None
+            self._last_detection = DetectionResult()
+            self._detection_error = None
             self._stop_event.clear()
             self._condition.notify_all()
             self._ready_event.clear()
@@ -104,6 +115,14 @@ class CameraManager:
         if error is not None:
             raise error
 
+        if self.detector is not None and self.detector.enabled:
+            self._detection_thread = threading.Thread(
+                target=self._detection_loop,
+                name='ppe-detection',
+                daemon=True,
+            )
+            self._detection_thread.start()
+
         return self.status()
 
     def stop(self) -> dict:
@@ -116,9 +135,12 @@ class CameraManager:
             self._session_id += 1
             self._condition.notify_all()
             thread = self._thread
+            detection_thread = self._detection_thread
 
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=self.config.stop_timeout)
+        current = threading.current_thread()
+        for worker in (thread, detection_thread):
+            if worker is not None and worker is not current:
+                worker.join(timeout=self.config.stop_timeout)
 
         with self._condition:
             if thread is not None and thread.is_alive():
@@ -131,12 +153,18 @@ class CameraManager:
             self._running = False
             self._latest_frame = None
             self._latest_jpeg = None
+            self._raw_frame = None
+            self._last_detection = DetectionResult()
             self._condition.notify_all()
 
         return self.status()
 
     def status(self) -> dict:
         with self._condition:
+            detection = self.detector.status() if self.detector else None
+            if detection is not None and self._detection_error:
+                detection['last_error'] = self._detection_error
+
             return {
                 'state': self._state,
                 'running': self._running,
@@ -152,6 +180,8 @@ class CameraManager:
                 'fps': round(self._fps, 1) if self._fps else None,
                 'frames_captured': self._frame_id,
                 'last_error': self._last_error,
+                'detection': detection,
+                'last_detection': self._last_detection.as_dict(),
             }
 
     def wait_for_jpeg(
@@ -181,6 +211,60 @@ class CameraManager:
 
                 self._condition.wait(remaining)
 
+    def _detection_loop(self) -> None:
+        if self.detector is None:
+            return
+
+        session_id = self.session_id
+        while not self._stop_event.wait(self.detector.interval):
+            with self._condition:
+                if self._session_id != session_id:
+                    break
+                raw_frame = None if self._raw_frame is None else self._raw_frame.copy()
+
+            if raw_frame is None:
+                continue
+
+            try:
+                result = self.detector.predict(raw_frame)
+            except DetectionError as exc:
+                error_message = str(exc)
+                with self._condition:
+                    if self._session_id != session_id or self._stop_event.is_set():
+                        break
+                    changed = self._detection_error != error_message
+                    self._detection_error = error_message
+                if changed:
+                    logger.warning('Detection unavailable: %s', error_message)
+                continue
+
+            with self._condition:
+                if self._session_id != session_id or self._stop_event.is_set():
+                    break
+                self._last_detection = result
+                self._detection_error = None
+
+    def _annotate_frame(self, frame):
+        if self.detector is None or not self.detector.enabled:
+            return frame
+
+        with self._condition:
+            result = self._last_detection
+
+        try:
+            return annotate_frame(frame, result)
+        except Exception:
+            logger.exception('Could not draw detection overlays')
+            return frame
+
+    def _publish_frame(self, frame, capture) -> None:
+        with self._condition:
+            self._raw_frame = frame.copy()
+
+        processed = self._annotate_frame(frame)
+        jpeg = self._encode_jpeg(processed)
+        self._store_frame(processed, jpeg, capture)
+
     def _capture_loop(self) -> None:
         capture = None
         was_starting = False
@@ -189,8 +273,7 @@ class CameraManager:
             capture = self._open_capture()
             self._configure_capture(capture)
             frame = self._read_first_frame(capture)
-            jpeg = self._encode_jpeg(frame)
-            self._store_frame(frame, jpeg, capture)
+            self._publish_frame(frame, capture)
 
             with self._condition:
                 was_starting = self._state == 'starting'
@@ -222,8 +305,7 @@ class CameraManager:
                     continue
 
                 consecutive_failures = 0
-                jpeg = self._encode_jpeg(frame)
-                self._store_frame(frame, jpeg, capture)
+                self._publish_frame(frame, capture)
 
         except Exception as exc:
             if isinstance(exc, CameraServiceError):
@@ -231,9 +313,11 @@ class CameraManager:
             else:
                 logger.exception('Unexpected camera capture failure')
 
+            user_stop = self._stop_event.is_set() or self._state == 'stopping'
+            self._stop_event.set()
             with self._condition:
                 was_starting = was_starting or self._state == 'starting'
-                if self._stop_event.is_set() or self._state == 'stopping':
+                if user_stop:
                     self._state = 'stopped'
                     self._last_error = None
                 else:
@@ -245,11 +329,14 @@ class CameraManager:
                 self._running = False
                 self._latest_frame = None
                 self._latest_jpeg = None
+                self._raw_frame = None
+                self._last_detection = DetectionResult()
                 self._condition.notify_all()
 
             self._ready_event.set()
 
         finally:
+            self._stop_event.set()
             if capture is not None:
                 capture.release()
 

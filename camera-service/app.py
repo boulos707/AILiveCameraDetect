@@ -1,36 +1,64 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from camera import CameraManager
 from config import Settings
+from detector import PPEDetector
 from errors import (
     CameraAlreadyRunningError,
     CameraNotRunningError,
     CameraReadError,
     CameraServiceError,
     CameraUnavailableError,
+    DetectionError,
+    ModelFrameworkUnavailableError,
+    ModelLoadError,
+    ModelWeightsMissingError,
 )
 from stream import mjpeg_response
+
+logger = logging.getLogger(__name__)
 
 ERROR_STATUS_CODES = {
     CameraAlreadyRunningError: 409,
     CameraNotRunningError: 409,
     CameraUnavailableError: 503,
     CameraReadError: 500,
+    ModelWeightsMissingError: 503,
+    ModelFrameworkUnavailableError: 503,
+    ModelLoadError: 503,
+    DetectionError: 503,
 }
+
+
+def _status_code_for(error: Exception) -> int:
+    for error_type, status_code in ERROR_STATUS_CODES.items():
+        if isinstance(error, error_type):
+            return status_code
+    return 500
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    camera = CameraManager(settings.camera)
+    detector = PPEDetector(settings.detection)
+
+    try:
+        detector.load()
+    except DetectionError as exc:
+        logger.warning('YOLO detection is unavailable: %s', exc)
+
+    camera = CameraManager(settings.camera, detector)
 
     app = FastAPI(
         title='Kitchen Safety Camera Service',
-        description='OpenCV webcam capture and MJPEG streaming API. UI preview only; no AI detection.',
-        version='0.1.0',
+        description='OpenCV webcam capture and live YOLO PPE detection with MJPEG streaming.',
+        version='0.2.0',
     )
     app.state.settings = settings
+    app.state.detector = detector
     app.state.camera = camera
 
     app.add_middleware(
@@ -43,7 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(CameraServiceError)
     async def camera_error_handler(_: Request, exc: CameraServiceError) -> JSONResponse:
-        status_code = ERROR_STATUS_CODES.get(type(exc), 500)
+        status_code = _status_code_for(exc)
         return JSONResponse(
             status_code=status_code,
             content={
@@ -68,6 +96,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def camera_status() -> dict:
         return camera.status()
 
+    @app.get('/api/detection/status')
+    def detection_status() -> dict:
+        return detector.status()
+
     @app.post('/api/camera/start')
     def start_camera() -> dict:
         return camera.start()
@@ -90,6 +122,3 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return mjpeg_response(camera, camera.session_id)
 
     return app
-
-
-app = create_app()

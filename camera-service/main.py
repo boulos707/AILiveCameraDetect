@@ -3,6 +3,7 @@ import logging
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import uvicorn
@@ -25,6 +26,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--width', type=int, help='Requested frame width')
     parser.add_argument('--height', type=int, help='Requested frame height')
     parser.add_argument('--fps', type=int, help='Requested frame rate')
+    parser.add_argument(
+        '--no-detection',
+        action='store_true',
+        help='Stream the raw camera feed without YOLO detection',
+    )
+    parser.add_argument('--weights-dir', help='Directory containing the existing YOLO .pt files')
+    parser.add_argument('--confidence', type=float, help='Presence confidence threshold')
+    parser.add_argument('--absence-confidence', type=float, help='Missing-PPE confidence threshold')
+    parser.add_argument('--infer-fps', type=float, help='YOLO inference rate (default: 3)')
+    parser.add_argument('--ppe-image-size', type=int, help='Image size for the two slower PPE models')
+    parser.add_argument(
+        '--no-parallel-inference',
+        action='store_true',
+        help='Run the four models sequentially instead of in parallel',
+    )
+    parser.add_argument(
+        '--no-spatial-filter',
+        action='store_true',
+        help='Draw boxes even when they cannot be matched to a person region',
+    )
     parser.add_argument(
         '--preview',
         action='store_true',
@@ -51,8 +72,31 @@ def build_settings(args: argparse.Namespace) -> Settings:
         if value is not None
     }
 
+    detection_updates = {}
+    if args.no_detection:
+        detection_updates['enabled'] = False
+    if args.weights_dir:
+        detection_updates['weights_dir'] = Path(args.weights_dir).expanduser()
+    if args.confidence is not None:
+        detection_updates['confidence'] = args.confidence
+    if args.absence_confidence is not None:
+        detection_updates['absence_confidence'] = args.absence_confidence
+    if args.infer_fps is not None:
+        detection_updates['infer_fps'] = args.infer_fps
+    if args.ppe_image_size is not None:
+        detection_updates['ppe_image_size'] = args.ppe_image_size
+    if args.no_parallel_inference:
+        detection_updates['parallel_inference'] = False
+    if args.no_spatial_filter:
+        detection_updates['spatial_filter'] = False
+
     if camera_updates:
         settings = replace(settings, camera=replace(settings.camera, **camera_updates))
+    if detection_updates:
+        settings = replace(
+            settings,
+            detection=replace(settings.detection, **detection_updates),
+        )
     if args.host:
         settings = replace(settings, host=args.host)
     if args.port is not None:

@@ -16,3 +16,19 @@ class CameraAlreadyRunningError(CameraServiceError):
 
 class CameraNotRunningError(CameraServiceError):
     """No camera session is active."""
+
+
+class DetectionError(CameraServiceError):
+    """Base exception for YOLO detection errors."""
+
+
+class ModelWeightsMissingError(DetectionError):
+    """The configured existing YOLO weights are not available."""
+
+
+class ModelFrameworkUnavailableError(DetectionError):
+    """The Ultralytics inference framework is not installed."""
+
+
+class ModelLoadError(DetectionError):
+    """Existing YOLO weights could not be loaded."""

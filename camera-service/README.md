@@ -1,8 +1,8 @@
 # Camera Service
 
-Local OpenCV webcam service with a FastAPI MJPEG stream for the React dashboard.
+Local OpenCV webcam service with a FastAPI MJPEG stream and live YOLO PPE overlays for the React dashboard.
 
-> Raw camera streaming only. No YOLO or AI detection yet.
+> Detection reuses the existing trained checkpoints from the sibling `AIPoweredKitchen` project. No model is trained or replaced here.
 
 ## Files
 
@@ -10,13 +10,33 @@ Local OpenCV webcam service with a FastAPI MJPEG stream for the React dashboard.
 camera-service/
 ├── main.py           # CLI entry point
 ├── app.py            # FastAPI routes and error handling
-├── camera.py         # Threaded OpenCV camera manager
+├── camera.py         # Threaded OpenCV capture + async detection
+├── detector.py       # Existing YOLO ensemble, class mapping, drawing
 ├── stream.py         # MJPEG generator
-├── config.py         # Configuration
-├── errors.py         # Camera exceptions
+├── config.py         # Camera and detection configuration
+├── errors.py         # Camera and detection exceptions
 ├── test_camera.py    # Webcam smoke test
 └── requirements.txt
 ```
+
+## Existing models used
+
+No single checkpoint covers all four required classes, so this service combines the same four purpose-trained weights files already used by `AIPoweredKitchen`:
+
+| Weights file | Contributes |
+| --- | --- |
+| `person-yolo11n.pt` | `person` |
+| `hairnet-gloves-v6.pt` | `gloves`, `hairnets`, `Bare Hand`, `Bare Hair` |
+| `kitchen-safety.pt` | `masks`, `no-mask` |
+| `ppe-detection-yolov8m.pt` | `gloves`, `masks`, `NO-Gloves`, `NO-Mask` |
+
+The default weights directory is:
+
+```text
+../AIPoweredKitchen/ai-service/weights
+```
+
+Class names from each checkpoint are mapped to the dashboard classes `person`, `gloves`, `masks`, and `hairnets`. Absence classes are drawn as red violation boxes, for example `NO-Gloves`, `NO-Mask`, and `NO-Hairnet`.
 
 ## Install
 
@@ -54,32 +74,97 @@ Useful overrides:
 ```bash
 python main.py --camera-index 0 --width 640 --height 480 --fps 30
 python main.py --host 127.0.0.1 --port 8000
+python main.py --weights-dir "/d/AUST/uni fourth year/Proposal-Senior-Project/AIPoweredKitchen/ai-service/weights"
+python main.py --confidence 0.5 --absence-confidence 0.4 --infer-fps 3
+python main.py --ppe-image-size 320
+python main.py --no-detection
 ```
+
+`--no-detection` streams the raw camera feed without YOLO overlays. `--no-parallel-inference` and `--no-spatial-filter` are available for debugging.
+
+## Configuration
+
+Environment variables are read at startup:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `YOLO_ENABLED` | `true` | Enable or disable YOLO overlays |
+| `YOLO_WEIGHTS_DIR` | sibling `AIPoweredKitchen/ai-service/weights` | Directory containing the four existing `.pt` files |
+| `YOLO_CONFIDENCE` | `0.5` | Minimum confidence for normal detections |
+| `YOLO_ABSENCE_CONFIDENCE` | `0.4` | Minimum confidence for `NO-*` violation boxes |
+| `YOLO_IOU` | `0.45` | Non-max suppression threshold |
+| `YOLO_IMAGE_SIZE` | `640` | Image size for the cheap person/mask models |
+| `YOLO_PPE_IMAGE_SIZE` | `320` | Image size for the slow hairnet/gloves model only; the construction PPE model stays at full resolution so `NO-Mask` is not lost |
+| `YOLO_DEVICE` | `cpu` | Ultralytics device |
+| `YOLO_INFER_FPS` | `3.0` | Detection update rate; capture/stream remain at camera FPS |
+| `YOLO_PARALLEL_INFERENCE` | `true` | Run the four checkpoints concurrently |
+| `YOLO_SPATIAL_FILTER` | `true` | Match PPE boxes to person head/face/hand regions |
+
+Camera settings such as `CAMERA_INDEX`, `CAMERA_WIDTH`, `CAMERA_HEIGHT`, `CAMERA_FPS`, and `CAMERA_CORS_ORIGINS` still work as before.
+
+YOLO inference runs on its own background thread at `YOLO_INFER_FPS`. The four checkpoints run concurrently. Only the slow hairnet/gloves checkpoint uses `YOLO_PPE_IMAGE_SIZE=320`; the construction PPE checkpoint must stay at `640`, because at `320` it stops producing `NO-Mask` on a live webcam frame. This keeps a full detection pass around `0.6 s` instead of `1.45 s`, without changing any weights file.
+
+Accuracy rules applied after inference:
+
+- Missing-PPE classes use a separate threshold (`0.4`) so weaker real-world `NO-Mask` predictions are not discarded.
+- PPE boxes are matched to a detected person; if the person model misses, the full frame is used as a loose fallback.
+- `NO-Hairnet` is only accepted in the head region, so it is no longer drawn on the mouth.
+- `NO-Mask` is only accepted in the face/mouth region.
+- Overlapping duplicate boxes are suppressed, with `NO-Mask` preferred over `NO-Hairnet` when both land on the face.
 
 ## API
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/health` | Service and camera state |
-| `GET` | `/api/camera/status` | Detailed camera status |
-| `POST` | `/api/camera/start` | Open camera and start capture |
+| `GET` | `/api/camera/status` | Detailed camera status, including detection status |
+| `GET` | `/api/detection/status` | Model state, weights path, classes, and detection settings |
+| `POST` | `/api/camera/start` | Open camera and start capture + detection |
 | `POST` | `/api/camera/stop` | Stop capture and release camera |
-| `GET` | `/api/camera/snapshot` | Latest JPEG frame |
-| `GET` | `/api/camera/stream` | MJPEG stream |
+| `GET` | `/api/camera/snapshot` | Latest annotated JPEG frame |
+| `GET` | `/api/camera/stream` | Annotated MJPEG stream |
 | `GET` | `/docs` | Swagger UI |
+
+Example `/api/detection/status`:
+
+```json
+{
+  "state": "loaded",
+  "enabled": true,
+  "model_loaded": true,
+  "weights_dir": "D:\\AUST\\uni fourth year\\Proposal-Senior-Project\\AIPoweredKitchen\\ai-service\\weights",
+  "weights_available": true,
+  "classes": ["person", "gloves", "masks", "hairnets"],
+  "missing_ppe_supported": true,
+  "confidence": 0.5,
+  "absence_confidence": 0.4,
+  "iou": 0.45,
+  "image_size": 640,
+  "ppe_image_size": 320,
+  "device": "cpu",
+  "infer_fps": 3.0,
+  "parallel_inference": true,
+  "spatial_filter": true,
+  "last_error": null
+}
+```
+
+`/api/camera/status` also includes `last_detection` with the latest class names, confidences, source classes, and box coordinates. This is useful for checking which boxes are being drawn.
 
 Errors are returned as JSON:
 
 - `409` — camera already running / camera not running
-- `503` — camera unavailable or start timeout
-- `500` — frame read or JPEG encoding failure
+- `503` — camera unavailable, start timeout, missing weights, missing Ultralytics, or model load failure
+- `500` — frame read, JPEG encoding, or inference failure
+
+If detection is unavailable, the API still streams raw camera frames and reports the reason in `/api/detection/status` and `/api/camera/status`. It does not crash the camera service.
 
 ## React usage
 
 After calling the start endpoint:
 
 ```jsx
-<img src="http://127.0.0.1:8000/api/camera/stream" alt="Live camera feed" />
+<img src={`${API}/api/camera/stream?session=${streamKey}`} alt="Live camera feed" />
 ```
 
 ```js
@@ -89,17 +174,9 @@ await fetch(`${API}/api/camera/start`, { method: 'POST' })
 await fetch(`${API}/api/camera/stop`, { method: 'POST' })
 ```
 
+The `session` query value is a browser cache-buster. The backend also uses its own session token, so old streams close when the camera stops.
+
 CORS is enabled for common localhost React ports. Override with `CAMERA_CORS_ORIGINS` if needed.
-
-### Fresh stream on every restart
-
-Each successful `POST /api/camera/start` creates a new internal session. The MJPEG generator is tied to that session, so an old stream closes when the camera stops instead of continuing to paint the last frame. The React app also changes the image URL on each start:
-
-```jsx
-<img src={`${API}/api/camera/stream?session=${streamKey}`} alt="Live camera feed" />
-```
-
-The `session` query value is only a browser cache-buster; the backend uses its own session token to close stale streams.
 
 ## Test camera
 
@@ -107,7 +184,7 @@ The `session` query value is only a browser cache-buster; the backend uses its o
 python test_camera.py --frames 30
 ```
 
-Add `--show` for an OpenCV window or `--save frame.jpg` to save the first frame.
+Add `--show` for an OpenCV window or `--save frame.jpg` to save the first frame. This is a raw webcam smoke test; it does not load YOLO.
 
 ## Troubleshooting
 
@@ -121,13 +198,21 @@ Pressing `q` in the preview window, pressing `Ctrl+C`, or stopping the service i
 
 ### Frozen image after Stop then Start
 
-This was a stale MJPEG frame in the browser plus an old stream connection that could outlive a camera session. The frontend now changes the stream URL on every start, and the backend closes streams whose session has ended.
+This was a stale MJPEG frame in the browser plus an old stream connection that could outlive a camera session. The frontend changes the stream URL on every start, and the backend closes streams whose session has ended.
 
-The full flow was verified: start → stream → stop → start → stream, with frame counts reset to `1` on each start and no stream continuing after stop.
+### Detection status is `missing_weights` or `framework_unavailable`
+
+Install `requirements.txt` and confirm `YOLO_WEIGHTS_DIR` points to the folder containing the four existing `.pt` files. The stream keeps working; only the overlays are unavailable.
+
+### No boxes appear on the live stream
+
+The models need to see a person or at least a face. If the camera is pointed at an empty area, the stream stays smooth but `last_detection` in `/api/camera/status` remains empty. Check `/api/camera/snapshot` to confirm the framing.
 
 Verified on this machine:
 
 - Camera index `0`: `640x480` at `30 fps`
-- 30 frames captured in ~0.94 s
-- MJPEG endpoint delivered ~90 frames in 3 s
-- Invalid camera index returned a `503` JSON error
+- Full 4-model sample-image pass: `~1.45 s` before tuning → `~0.61 s` with `NO-Mask` preserved
+- MJPEG stream with tuned overlays: `84` frames in `3 s`
+- After Stop → Start: frame counter reset to `1`; stream delivered `56` frames in `2 s`
+- `mask-detection-sample.jpg` now produces `masks` boxes and `NO-Mask` violations
+- The false `NO-Hairnet` on a masked face is replaced by `NO-Mask` when both boxes overlap

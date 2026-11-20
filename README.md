@@ -2,7 +2,7 @@
 
 React manager dashboard plus a local OpenCV camera service.
 
-> Current phase: UI + raw webcam streaming. YOLO/AI detection is **not** implemented yet.
+> Current phase: UI + live webcam streaming with existing YOLO PPE overlays. Dashboard statistics and violation list are still sample data.
 
 ## Project structure
 
@@ -25,6 +25,8 @@ python main.py
 ```
 
 Leave this terminal running.
+
+Live detection reuses the existing trained checkpoints in `../AIPoweredKitchen/ai-service/weights` by default. Detection defaults are tuned for speed and fewer false alarms: `YOLO_INFER_FPS=3`, `YOLO_PPE_IMAGE_SIZE=320`, `YOLO_ABSENCE_CONFIDENCE=0.4`, with head/face/hand region filtering. Set `YOLO_WEIGHTS_DIR` if that folder is elsewhere, or pass `--no-detection` to stream raw video only.
 
 ### 2. Start the frontend
 

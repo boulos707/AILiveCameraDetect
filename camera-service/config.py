@@ -1,5 +1,13 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def _env_int(name: str, default: int) -> int:
@@ -14,6 +22,14 @@ def _env_float(name: str, default: float) -> float:
         return float(os.getenv(name, str(default)))
     except ValueError:
         return default
+
+
+DEFAULT_WEIGHTS_DIR = (
+    Path(__file__).resolve().parents[2]
+    / 'AIPoweredKitchen'
+    / 'ai-service'
+    / 'weights'
+)
 
 
 @dataclass(frozen=True)
@@ -56,8 +72,56 @@ class CameraConfig:
 
 
 @dataclass(frozen=True)
+class DetectionConfig:
+    enabled: bool = True
+    weights_dir: Path = DEFAULT_WEIGHTS_DIR
+    confidence: float = 0.5
+    absence_confidence: float = 0.40
+    iou: float = 0.45
+    image_size: int = 640
+    ppe_image_size: int = 320
+    device: str = 'cpu'
+    infer_fps: float = 3.0
+    parallel_inference: bool = True
+    spatial_filter: bool = True
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.confidence <= 1.0:
+            raise ValueError('confidence must be between 0 and 1')
+        if not 0.0 <= self.absence_confidence <= 1.0:
+            raise ValueError('absence_confidence must be between 0 and 1')
+        if not 0.0 <= self.iou <= 1.0:
+            raise ValueError('iou must be between 0 and 1')
+        if self.image_size < 64:
+            raise ValueError('image_size must be at least 64')
+        if self.ppe_image_size < 64:
+            raise ValueError('ppe_image_size must be at least 64')
+        if self.infer_fps <= 0:
+            raise ValueError('infer_fps must be greater than 0')
+
+    @classmethod
+    def from_env(cls) -> 'DetectionConfig':
+        return cls(
+            enabled=_env_bool('YOLO_ENABLED', True),
+            weights_dir=Path(
+                os.getenv('YOLO_WEIGHTS_DIR', str(DEFAULT_WEIGHTS_DIR))
+            ).expanduser(),
+            confidence=_env_float('YOLO_CONFIDENCE', 0.5),
+            absence_confidence=_env_float('YOLO_ABSENCE_CONFIDENCE', 0.40),
+            iou=_env_float('YOLO_IOU', 0.45),
+            image_size=_env_int('YOLO_IMAGE_SIZE', 640),
+            ppe_image_size=_env_int('YOLO_PPE_IMAGE_SIZE', 320),
+            device=os.getenv('YOLO_DEVICE', 'cpu'),
+            infer_fps=_env_float('YOLO_INFER_FPS', 3.0),
+            parallel_inference=_env_bool('YOLO_PARALLEL_INFERENCE', True),
+            spatial_filter=_env_bool('YOLO_SPATIAL_FILTER', True),
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
     camera: CameraConfig
+    detection: DetectionConfig
     host: str = '127.0.0.1'
     port: int = 8000
     cors_origins: tuple[str, ...] = (
@@ -77,6 +141,7 @@ class Settings:
         )
         return cls(
             camera=CameraConfig.from_env(),
+            detection=DetectionConfig.from_env(),
             host=os.getenv('CAMERA_HOST', '127.0.0.1'),
             port=_env_int('CAMERA_PORT', 8000),
             cors_origins=cors_origins,

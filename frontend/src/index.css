@@ -558,6 +558,16 @@ button:focus-visible {
   opacity: 0.5;
 }
 
+.camera-feed__video {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #020617;
+}
+
 .camera-feed::before,
 .camera-feed::after {
   content: '';
@@ -784,6 +794,17 @@ button:focus-visible {
 .control-status__text {
   margin: 3px 0 0;
   color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.camera-error {
+  margin: 12px 0 0;
+  padding: 9px 11px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
   font-size: 11px;
   line-height: 1.45;
 }

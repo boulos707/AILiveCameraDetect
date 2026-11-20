@@ -20,6 +20,8 @@ import {
   Wind,
   X,
 } from 'lucide-react'
+import { getCameraStatus, startCamera, stopCamera } from './api/camera'
+import { CAMERA_STREAM_URL } from './config'
 
 const navItems = [
   { label: 'Dashboard', icon: LayoutDashboard },
@@ -155,7 +157,7 @@ function StatCard({ label, value, note, icon: Icon, tone }) {
   )
 }
 
-function CameraFeed({ isMonitoring, time }) {
+function CameraFeed({ isMonitoring, time, streamKey, onStreamError, resolution }) {
   return (
     <section className="panel camera-panel">
       <header className="panel-header">
@@ -171,20 +173,33 @@ function CameraFeed({ isMonitoring, time }) {
 
       <div className={`camera-feed ${isMonitoring ? 'camera-feed--live' : ''}`}>
         <div className="camera-feed__grid" />
+
+        {isMonitoring && (
+          <img
+            key={streamKey}
+            className="camera-feed__video"
+            src={`${CAMERA_STREAM_URL}?session=${streamKey}`}
+            alt="Live webcam feed"
+            onError={onStreamError}
+          />
+        )}
+
         <div className={`feed-badge ${isMonitoring ? 'feed-badge--live' : ''}`}>
           <span className="feed-badge__dot" />
-          {isMonitoring ? 'MONITORING' : 'STANDBY'}
+          {isMonitoring ? 'LIVE' : 'STANDBY'}
         </div>
         <div className="camera-feed__time">{time}</div>
 
-        <div className="camera-feed__center">
-          <div className="camera-icon-ring">
-            <Camera size={34} strokeWidth={1.6} />
+        {!isMonitoring && (
+          <div className="camera-feed__center">
+            <div className="camera-icon-ring">
+              <Camera size={34} strokeWidth={1.6} />
+            </div>
+            <h3>Camera Preview</h3>
+            <p>Start monitoring to show the live webcam feed here.</p>
+            <span className="preview-tag">CAMERA CONNECTED · STREAM READY</span>
           </div>
-          <h3>Camera Preview</h3>
-          <p>Live feed will appear here once a camera is connected.</p>
-          <span className="preview-tag">UI PREVIEW · NO CAMERA CONNECTED</span>
-        </div>
+        )}
 
         {isMonitoring && <div className="scan-line" aria-hidden="true" />}
 
@@ -193,20 +208,24 @@ function CameraFeed({ isMonitoring, time }) {
             <MapPin size={15} />
             <span>Kitchen Main · Zone A</span>
           </div>
-          <span className="feed-resolution">1920 × 1080</span>
+          <span className="feed-resolution">
+            {resolution?.width && resolution?.height
+              ? `${resolution.width} × ${resolution.height}`
+              : '640 × 480'}
+          </span>
         </div>
       </div>
     </section>
   )
 }
 
-function MonitoringControls({ isMonitoring, onStart, onStop }) {
+function MonitoringControls({ isMonitoring, isBusy, error, onStart, onStop }) {
   return (
     <section className="panel controls-panel">
       <header className="panel-header">
         <div className="panel-header__title">
           <h2>Monitoring Controls</h2>
-          <p>Manage the detection session</p>
+          <p>Manage the camera session</p>
         </div>
       </header>
 
@@ -217,22 +236,24 @@ function MonitoringControls({ isMonitoring, onStart, onStop }) {
           </div>
           <div>
             <p className="control-status__title">
-              {isMonitoring ? 'Monitoring is active' : 'Monitoring is stopped'}
+              {isMonitoring ? 'Camera is streaming' : 'Camera is stopped'}
             </p>
             <p className="control-status__text">
               {isMonitoring
-                ? 'Detection session is running in preview mode.'
-                : 'Start a session to preview the monitoring workflow.'}
+                ? 'Webcam feed is live. AI detection is not active yet.'
+                : 'Start the camera to show the live feed on the dashboard.'}
             </p>
           </div>
         </div>
+
+        {error && <p className="camera-error" role="alert">{error}</p>}
 
         <div className="control-buttons">
           <button
             type="button"
             className="btn btn--start"
             onClick={onStart}
-            disabled={isMonitoring}
+            disabled={isBusy || isMonitoring}
           >
             <Play size={18} fill="currentColor" />
             Start Monitoring
@@ -241,7 +262,7 @@ function MonitoringControls({ isMonitoring, onStart, onStop }) {
             type="button"
             className="btn btn--stop"
             onClick={onStop}
-            disabled={!isMonitoring}
+            disabled={isBusy || !isMonitoring}
           >
             <Square size={16} fill="currentColor" />
             Stop Monitoring
@@ -249,7 +270,7 @@ function MonitoringControls({ isMonitoring, onStart, onStop }) {
         </div>
 
         <p className="controls-note">
-          Camera and AI detection are not connected yet. This area is a UI preview only.
+          Camera streaming is connected. PPE detection will be added in the next phase.
         </p>
       </div>
     </section>
@@ -298,12 +319,34 @@ function CurrentViolations() {
 
 export default function App() {
   const [isMonitoring, setIsMonitoring] = useState(false)
+  const [isBusy, setIsBusy] = useState(false)
+  const [cameraError, setCameraError] = useState('')
+  const [streamKey, setStreamKey] = useState(0)
+  const [resolution, setResolution] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [now, setNow] = useState(new Date())
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+
+    getCameraStatus()
+      .then((status) => {
+        if (!active) return
+        if (status.running) setIsMonitoring(true)
+        if (status.resolution?.width) setResolution(status.resolution)
+      })
+      .catch(() => {
+        // Service may not be running yet; the Start button will show the error.
+      })
+
+    return () => {
+      active = false
+    }
   }, [])
 
   const time = now.toLocaleTimeString([], {
@@ -317,6 +360,64 @@ export default function App() {
     day: 'numeric',
     year: 'numeric',
   })
+
+  const isAlreadyRunning = (error) =>
+    error.status === 409 && error.code === 'CameraAlreadyRunningError'
+  const isNotRunning = (error) =>
+    error.status === 409 && error.code === 'CameraNotRunningError'
+
+  async function handleStart() {
+    setIsBusy(true)
+    setCameraError('')
+
+    try {
+      const status = await startCamera()
+      setIsMonitoring(true)
+      setResolution(status.resolution)
+      setStreamKey((key) => key + 1)
+    } catch (error) {
+      if (isAlreadyRunning(error)) {
+        setIsMonitoring(true)
+        getCameraStatus()
+          .then((status) => setResolution(status.resolution))
+          .catch(() => {})
+      } else {
+        setCameraError(error.message)
+      }
+    } finally {
+      setIsBusy(false)
+    }
+  }
+
+  async function handleStop() {
+    setIsBusy(true)
+    setCameraError('')
+
+    try {
+      await stopCamera()
+      setIsMonitoring(false)
+    } catch (error) {
+      if (isNotRunning(error)) {
+        setIsMonitoring(false)
+      } else {
+        setCameraError(error.message)
+      }
+    } finally {
+      setIsBusy(false)
+    }
+  }
+
+  async function handleStreamError() {
+    setCameraError('Camera stream disconnected. Restart monitoring to try again.')
+
+    try {
+      await stopCamera()
+    } catch {
+      // Service may already be stopped; reset the UI either way.
+    }
+
+    setIsMonitoring(false)
+  }
 
   return (
     <div className="app-shell">
@@ -370,12 +471,20 @@ export default function App() {
           </section>
 
           <div className="workspace-grid">
-            <CameraFeed isMonitoring={isMonitoring} time={time} />
+            <CameraFeed
+              isMonitoring={isMonitoring}
+              time={time}
+              streamKey={streamKey}
+              onStreamError={handleStreamError}
+              resolution={resolution}
+            />
             <div className="side-column">
               <MonitoringControls
                 isMonitoring={isMonitoring}
-                onStart={() => setIsMonitoring(true)}
-                onStop={() => setIsMonitoring(false)}
+                isBusy={isBusy}
+                error={cameraError}
+                onStart={handleStart}
+                onStop={handleStop}
               />
               <CurrentViolations />
             </div>

@@ -1,29 +1,54 @@
-# Kitchen Safety Monitoring — Live Monitoring UI
+# Kitchen Safety Monitoring
 
-A responsive manager dashboard built with React and Vite for the Live Monitoring page of the Kitchen Safety Monitoring System.
+React manager dashboard plus a local OpenCV camera service.
 
-## Features
+> Current phase: UI + raw webcam streaming. YOLO/AI detection is **not** implemented yet.
 
-- Sidebar navigation: Dashboard, Live Monitoring, Reports, Settings
-- Statistics cards: Workers Detected, PPE Violations, Compliant Workers
-- Large camera preview panel with monitoring status
-- Start Monitoring / Stop Monitoring controls
-- Current Violations section with sample missing gloves, masks, and hairnets entries
-- Responsive layout for desktop, tablet, and mobile
+## Project structure
 
-> This is a UI-only prototype. All data is sample data, and camera/AI detection are not integrated yet.
+```text
+AILiveCameraDetect/
+├── frontend/          # React + Vite dashboard
+└── camera-service/    # Python + OpenCV webcam service
+```
 
-## Run locally
+See `frontend/README.md` and `camera-service/README.md` for details.
+
+## Quick start
+
+### 1. Start the camera service
 
 ```bash
+cd camera-service
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Leave this terminal running.
+
+### 2. Start the frontend
+
+In a second terminal:
+
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite.
+Open the Vite URL, then click **Start Monitoring**. The webcam feed will appear in the camera panel. **Stop Monitoring** releases the webcam.
 
-## Build
+If you start the Python service with `--preview`, the camera is already running; the UI will still show the live stream.
+
+### Using MINGW64 / Git Bash
+
+If `python -m pip` fails with `No module named pip`, use Windows Python explicitly:
 
 ```bash
-npm run build
+alias py311='/c/Users/boulo/AppData/Local/Programs/Python/Python311/python.exe'
+
+py311 -m pip install -r requirements.txt
+py311 main.py
 ```
+
+The `/c/...` prefix is required because Git Bash maps Windows `C:\` to `/c/`.

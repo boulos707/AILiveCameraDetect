@@ -2,14 +2,21 @@ import importlib.util
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable
 
 import cv2
 import numpy as np
 
-from config import DetectionConfig
+from config import DetectionConfig, TrackingConfig
+from tracker import (
+    ByteTrack,
+    TrackDetection,
+    ViolationEvent,
+    ViolationObservation,
+    ViolationTracker,
+)
 from errors import (
     DetectionError,
     ModelFrameworkUnavailableError,
@@ -98,12 +105,15 @@ class Detection:
     confidence: float
     box: BoundingBox
     source_class: str = ''
+    track_id: int | None = None
 
 
 @dataclass(frozen=True)
 class DetectionResult:
     detections: tuple[Detection, ...] = ()
     violations: tuple[Detection, ...] = ()
+    events: tuple[ViolationEvent, ...] = ()
+    tracked_workers: int = 0
 
     def as_dict(self) -> dict:
         def serialise(items: tuple[Detection, ...]) -> list[dict]:
@@ -112,6 +122,11 @@ class DetectionResult:
                     'class': item.class_name,
                     'confidence': item.confidence,
                     'source': item.source_class,
+                    'worker_id': (
+                        f'worker-{item.track_id:03d}'
+                        if item.track_id is not None
+                        else None
+                    ),
                     'box': {
                         'x1': item.box.x1,
                         'y1': item.box.y1,
@@ -125,6 +140,8 @@ class DetectionResult:
         return {
             'detections': serialise(self.detections),
             'violations': serialise(self.violations),
+            'tracked_workers': self.tracked_workers,
+            'events': [event.as_dict() for event in self.events],
         }
 
 
@@ -293,15 +310,33 @@ class PPEDetector:
     returned as violation signals instead of normal detections.
     """
 
-    def __init__(self, config: DetectionConfig) -> None:
+    def __init__(
+        self,
+        config: DetectionConfig,
+        tracking: TrackingConfig | None = None,
+    ) -> None:
         self.config = config
+        self.tracking = tracking or TrackingConfig()
         self._models: dict[str, Any] = {}
         self._last_error: str | None = None
         self._lock = threading.Lock()
+        self._tracker_lock = threading.Lock()
+        self._byte_track = ByteTrack(self.tracking)
+        self._violation_tracker = ViolationTracker(self.tracking)
 
     @property
     def enabled(self) -> bool:
         return self.config.enabled
+
+    @property
+    def events(self) -> tuple[ViolationEvent, ...]:
+        return self._violation_tracker.events
+
+    def reset_tracking(self) -> None:
+        """Forget temporary worker IDs between camera sessions."""
+        with self._tracker_lock:
+            self._byte_track.reset()
+            self._violation_tracker.reset()
 
     @property
     def interval(self) -> float:
@@ -349,6 +384,17 @@ class PPEDetector:
             'infer_fps': self.config.infer_fps,
             'parallel_inference': self.config.parallel_inference,
             'spatial_filter': self.config.spatial_filter,
+            'tracking': {
+                'algorithm': 'ByteTrack',
+                'enabled': self.tracking.enabled,
+                'confirm_frames': self.tracking.confirm_frames,
+                'clear_frames': self.tracking.clear_frames,
+                'track_buffer': self.tracking.track_buffer,
+                'min_hits': self.tracking.min_hits,
+                'active_workers': self._byte_track.active_count,
+                'events_recorded': len(self._violation_tracker.events),
+                'privacy': 'temporary box IDs only; no facial recognition',
+            },
             'last_error': self._last_error,
         }
 
@@ -490,9 +536,90 @@ class PPEDetector:
             )
 
         self._last_error = None
-        return DetectionResult(
+        result = DetectionResult(
             detections=_suppress_duplicates(detection_tuple),
             violations=_resolve_overlapping_violations(violation_tuple),
+        )
+        if not self.tracking.enabled:
+            return result
+        return self._track(result)
+
+    def _track(self, result: DetectionResult) -> DetectionResult:
+        """Attach temporary worker IDs, PPE owners, and confirmed events."""
+        person_indices = [
+            index
+            for index, detection in enumerate(result.detections)
+            if detection.class_name == 'person'
+        ]
+        inputs = [
+            TrackDetection(
+                box=(
+                    result.detections[index].box.x1,
+                    result.detections[index].box.y1,
+                    result.detections[index].box.x2,
+                    result.detections[index].box.y2,
+                ),
+                score=result.detections[index].confidence,
+            )
+            for index in person_indices
+        ]
+
+        with self._tracker_lock:
+            assignments = self._byte_track.update(inputs)
+            person_ids = {
+                assignment.index: assignment.track_id for assignment in assignments
+            }
+            ids = {
+                person_indices[person_index]: track_id
+                for person_index, track_id in person_ids.items()
+            }
+            tracked_persons = tuple(
+                replace(result.detections[index], track_id=track_id)
+                for index, track_id in ids.items()
+            )
+
+            detections = [
+                replace(detection, track_id=ids[index])
+                if detection.class_name == 'person' and index in ids
+                else detection
+                for index, detection in enumerate(result.detections)
+            ]
+            for index, detection in enumerate(detections):
+                if detection.class_name == 'person' or detection.track_id is not None:
+                    continue
+                owner = _owner_person(detection.box, tracked_persons)
+                if owner is not None and owner.track_id is not None:
+                    detections[index] = replace(detection, track_id=owner.track_id)
+
+            observed: dict[int, dict[str, ViolationObservation]] = {}
+            violations: list[Detection] = []
+            for violation in result.violations:
+                owner = _owner_person(violation.box, tracked_persons)
+                if owner is None or owner.track_id is None:
+                    violations.append(violation)
+                    continue
+                violations.append(replace(violation, track_id=owner.track_id))
+                box = {
+                    'x1': violation.box.x1,
+                    'y1': violation.box.y1,
+                    'x2': violation.box.x2,
+                    'y2': violation.box.y2,
+                }
+                current_items = observed.setdefault(owner.track_id, {})
+                current = current_items.get(violation.class_name)
+                if current is None or violation.confidence > current.confidence:
+                    current_items[violation.class_name] = ViolationObservation(
+                        confidence=violation.confidence,
+                        box=box,
+                    )
+
+            events = tuple(self._violation_tracker.update(observed))
+
+        return DetectionResult(
+            detections=tuple(detections),
+            violations=tuple(violations),
+            events=events,
+            tracked_workers=len(ids),
         )
 
     def _boxes(
@@ -586,6 +713,8 @@ def _draw_box(frame: np.ndarray, detection: Detection, bgr_color: tuple[int, int
     )
 
     label = f'{detection.class_name} {detection.confidence:.2f}'
+    if detection.track_id is not None:
+        label = f'worker-{detection.track_id:03d} {label}'
     label_top = box.y1 - 8 if box.y1 >= 20 else box.y2 + 20
     cv2.putText(
         frame,

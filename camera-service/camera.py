@@ -88,6 +88,8 @@ class CameraManager:
             self._detection_thread = None
             self._last_detection = DetectionResult()
             self._detection_error = None
+            if self.detector is not None:
+                self.detector.reset_tracking()
             self._stop_event.clear()
             self._condition.notify_all()
             self._ready_event.clear()
@@ -155,6 +157,8 @@ class CameraManager:
             self._latest_jpeg = None
             self._raw_frame = None
             self._last_detection = DetectionResult()
+            if self.detector is not None:
+                self.detector.reset_tracking()
             self._condition.notify_all()
 
         return self.status()
@@ -331,6 +335,8 @@ class CameraManager:
                 self._latest_jpeg = None
                 self._raw_frame = None
                 self._last_detection = DetectionResult()
+                if self.detector is not None:
+                    self.detector.reset_tracking()
                 self._condition.notify_all()
 
             self._ready_event.set()

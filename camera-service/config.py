@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -119,9 +119,69 @@ class DetectionConfig:
 
 
 @dataclass(frozen=True)
+class TrackingConfig:
+    """Settings for ByteTrack worker tracking and violation confirmation."""
+
+    enabled: bool = True
+    track_thresh: float = 0.25
+    low_thresh: float = 0.10
+    new_track_thresh: float = 0.25
+    match_thresh: float = 0.80
+    track_buffer: int = 15
+    min_hits: int = 2
+    confirm_frames: int = 2
+    clear_frames: int = 2
+    reemit_cooldown_seconds: float = 30.0
+    max_events: int = 200
+    fuse_score: bool = True
+
+    def __post_init__(self) -> None:
+        thresholds = (
+            self.track_thresh,
+            self.low_thresh,
+            self.new_track_thresh,
+            self.match_thresh,
+        )
+        if any(not 0.0 <= value <= 1.0 for value in thresholds):
+            raise ValueError('tracking thresholds must be between 0 and 1')
+        if self.low_thresh > self.track_thresh:
+            raise ValueError('low_thresh cannot exceed track_thresh')
+        if self.track_buffer < 0:
+            raise ValueError('track_buffer cannot be negative')
+        if self.min_hits < 1:
+            raise ValueError('min_hits must be at least 1')
+        if self.confirm_frames < 1:
+            raise ValueError('confirm_frames must be at least 1')
+        if self.clear_frames < 1:
+            raise ValueError('clear_frames must be at least 1')
+        if self.reemit_cooldown_seconds < 0:
+            raise ValueError('reemit_cooldown_seconds cannot be negative')
+        if self.max_events < 1:
+            raise ValueError('max_events must be at least 1')
+
+    @classmethod
+    def from_env(cls) -> 'TrackingConfig':
+        return cls(
+            enabled=_env_bool('TRACKING_ENABLED', True),
+            track_thresh=_env_float('TRACK_TRACK_THRESH', 0.25),
+            low_thresh=_env_float('TRACK_LOW_THRESH', 0.10),
+            new_track_thresh=_env_float('TRACK_NEW_THRESH', 0.25),
+            match_thresh=_env_float('TRACK_MATCH_THRESH', 0.80),
+            track_buffer=_env_int('TRACK_BUFFER', 15),
+            min_hits=_env_int('TRACK_MIN_HITS', 2),
+            confirm_frames=_env_int('TRACK_CONFIRM_FRAMES', 2),
+            clear_frames=_env_int('TRACK_CLEAR_FRAMES', 2),
+            reemit_cooldown_seconds=_env_float('TRACK_REEMIT_COOLDOWN', 30.0),
+            max_events=_env_int('TRACK_MAX_EVENTS', 200),
+            fuse_score=_env_bool('TRACK_FUSE_SCORE', True),
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
     camera: CameraConfig
     detection: DetectionConfig
+    tracking: TrackingConfig = field(default_factory=TrackingConfig)
     host: str = '127.0.0.1'
     port: int = 8000
     cors_origins: tuple[str, ...] = (
@@ -142,6 +202,7 @@ class Settings:
         return cls(
             camera=CameraConfig.from_env(),
             detection=DetectionConfig.from_env(),
+            tracking=TrackingConfig.from_env(),
             host=os.getenv('CAMERA_HOST', '127.0.0.1'),
             port=_env_int('CAMERA_PORT', 8000),
             cors_origins=cors_origins,

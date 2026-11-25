@@ -12,10 +12,12 @@ camera-service/
 ├── app.py            # FastAPI routes and error handling
 ├── camera.py         # Threaded OpenCV capture + async detection
 ├── detector.py       # Existing YOLO ensemble, class mapping, drawing
+├── tracker.py        # ByteTrack worker IDs, PPE ownership, violation events
 ├── stream.py         # MJPEG generator
 ├── config.py         # Camera and detection configuration
 ├── errors.py         # Camera and detection exceptions
 ├── test_camera.py    # Webcam smoke test
+├── test_tracker.py   # ByteTrack and violation-event unit tests
 └── requirements.txt
 ```
 
@@ -80,7 +82,7 @@ python main.py --ppe-image-size 320
 python main.py --no-detection
 ```
 
-`--no-detection` streams the raw camera feed without YOLO overlays. `--no-parallel-inference` and `--no-spatial-filter` are available for debugging.
+`--no-detection` streams the raw camera feed without YOLO overlays. `--no-parallel-inference` and `--no-spatial-filter` are available for debugging. `--no-tracking` disables worker IDs and events; `--confirm-frames N` and `--event-cooldown SECONDS` tune confirmation.
 
 ## Configuration
 
@@ -99,6 +101,18 @@ Environment variables are read at startup:
 | `YOLO_INFER_FPS` | `3.0` | Detection update rate; capture/stream remain at camera FPS |
 | `YOLO_PARALLEL_INFERENCE` | `true` | Run the four checkpoints concurrently |
 | `YOLO_SPATIAL_FILTER` | `true` | Match PPE boxes to person head/face/hand regions |
+| `TRACKING_ENABLED` | `true` | Enable ByteTrack IDs and violation events |
+| `TRACK_TRACK_THRESH` | `0.25` | High-confidence threshold for person tracks |
+| `TRACK_LOW_THRESH` | `0.10` | Low-confidence threshold for the second association stage |
+| `TRACK_NEW_THRESH` | `0.25` | Minimum score to start a new worker track |
+| `TRACK_MATCH_THRESH` | `0.80` | IoU-cost threshold for track/detection matching |
+| `TRACK_BUFFER` | `15` | Inference frames a lost track is kept before removal |
+| `TRACK_MIN_HITS` | `2` | Hits before a temporary worker ID is exposed |
+| `TRACK_CONFIRM_FRAMES` | `2` | Consecutive frames required to emit an event |
+| `TRACK_CLEAR_FRAMES` | `2` | Missing frames required to end a violation episode |
+| `TRACK_REEMIT_COOLDOWN` | `30.0` | Minimum seconds between repeated events of the same type per worker |
+| `TRACK_MAX_EVENTS` | `200` | Number of recent events kept in memory |
+| `TRACK_FUSE_SCORE` | `true` | Fuse detection confidence into association cost |
 
 Camera settings such as `CAMERA_INDEX`, `CAMERA_WIDTH`, `CAMERA_HEIGHT`, `CAMERA_FPS`, and `CAMERA_CORS_ORIGINS` still work as before.
 
@@ -112,13 +126,41 @@ Accuracy rules applied after inference:
 - `NO-Mask` is only accepted in the face/mouth region.
 - Overlapping duplicate boxes are suppressed, with `NO-Mask` preferred over `NO-Hairnet` when both land on the face.
 
+## Worker tracking (ByteTrack) and violation events
+
+`tracker.py` adds appearance-free ByteTrack tracking on top of the existing ensemble. It uses bounding-box IoU plus a constant-velocity Kalman filter in `(center x, center y, aspect, height)` space and the two-stage ByteTrack association (high-confidence detections first, then low-confidence detections for tracks that are still unmatched). No face embeddings, ReID, or person identification are used. The algorithm lives in `tracker.py` rather than `YOLO.track()` because the four-checkpoint ensemble runs on a sampled detection thread and Ultralytics' internal tracker API changes between 8.4.x releases; only NumPy is required.
+
+- Every person box receives a **temporary** ID (`worker-001`, `worker-002`, ...), assigned from `1` on each camera session. IDs reset on Start/Stop; they are not real identities.
+- PPE and `NO-*` boxes are matched to the tracked person whose box contains them, so `gloves`, `masks`, `hairnets`, and violations carry the same temporary worker ID as their owner.
+- A new ID is only exposed after `min_hits` (default `2`) inference frames, so a single noisy detection cannot create a worker.
+- A missing-PPE signal must be seen in `confirm_frames` (default `2`, about 0.7 s at `YOLO_INFER_FPS=3`) consecutive frames before it becomes an event.
+- Once an event is emitted, the same worker/type is not emitted again while it persists, through brief dropouts, or during the cooldown window. It must clear for `clear_frames` frames and then reconfirm before a new event can be issued.
+
+Event shape:
+
+```json
+{
+  "event_id": 1,
+  "worker_id": "worker-001",
+  "track_id": 1,
+  "violation_type": "NO-Mask",
+  "timestamp": "2026-11-25T12:34:56.789+00:00",
+  "confidence": 0.87,
+  "frames_confirmed": 2,
+  "box": {"x1": 120, "y1": 110, "x2": 180, "y2": 170}
+}
+```
+
+`violation_type` is one of `NO-Gloves`, `NO-Mask`, or `NO-Hairnet`. `confidence` is the strongest detection confidence seen during the confirmation window. Events are also included in `last_detection.events` in `/api/camera/status`, and overlays show the temporary worker ID on each box.
+
 ## API
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/health` | Service and camera state |
 | `GET` | `/api/camera/status` | Detailed camera status, including detection status |
-| `GET` | `/api/detection/status` | Model state, weights path, classes, and detection settings |
+| `GET` | `/api/detection/status` | Model state, weights path, classes, and detection/tracking settings |
+| `GET` | `/api/detection/events` | Recorded structured PPE violation events |
 | `POST` | `/api/camera/start` | Open camera and start capture + detection |
 | `POST` | `/api/camera/stop` | Stop capture and release camera |
 | `GET` | `/api/camera/snapshot` | Latest annotated JPEG frame |
@@ -177,6 +219,14 @@ await fetch(`${API}/api/camera/stop`, { method: 'POST' })
 The `session` query value is a browser cache-buster. The backend also uses its own session token, so old streams close when the camera stops.
 
 CORS is enabled for common localhost React ports. Override with `CAMERA_CORS_ORIGINS` if needed.
+
+## Unit tests
+
+```bash
+python test_tracker.py -v
+```
+
+This checks Hungarian association, stable temporary IDs, low-confidence recovery, PPE ownership, confirmation, and event de-duplication without a camera or model weights.
 
 ## Test camera
 

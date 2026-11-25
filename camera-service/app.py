@@ -43,7 +43,7 @@ def _status_code_for(error: Exception) -> int:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    detector = PPEDetector(settings.detection)
+    detector = PPEDetector(settings.detection, settings.tracking)
 
     try:
         detector.load()
@@ -99,6 +99,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get('/api/detection/status')
     def detection_status() -> dict:
         return detector.status()
+
+    @app.get('/api/detection/events')
+    def detection_events() -> dict:
+        events = [event.as_dict() for event in detector.events]
+        return {'count': len(events), 'events': events}
 
     @app.post('/api/camera/start')
     def start_camera() -> dict:

@@ -47,6 +47,21 @@ def parse_args() -> argparse.Namespace:
         help='Draw boxes even when they cannot be matched to a person region',
     )
     parser.add_argument(
+        '--no-tracking',
+        action='store_true',
+        help='Disable ByteTrack worker IDs and violation events',
+    )
+    parser.add_argument(
+        '--confirm-frames',
+        type=int,
+        help='Consecutive frames a missing-PPE signal must persist before an event',
+    )
+    parser.add_argument(
+        '--event-cooldown',
+        type=float,
+        help='Minimum seconds between repeated events of the same type per worker',
+    )
+    parser.add_argument(
         '--preview',
         action='store_true',
         help='Open a local OpenCV window and start the camera automatically',
@@ -90,12 +105,25 @@ def build_settings(args: argparse.Namespace) -> Settings:
     if args.no_spatial_filter:
         detection_updates['spatial_filter'] = False
 
+    tracking_updates = {}
+    if args.no_tracking:
+        tracking_updates['enabled'] = False
+    if args.confirm_frames is not None:
+        tracking_updates['confirm_frames'] = args.confirm_frames
+    if args.event_cooldown is not None:
+        tracking_updates['reemit_cooldown_seconds'] = args.event_cooldown
+
     if camera_updates:
         settings = replace(settings, camera=replace(settings.camera, **camera_updates))
     if detection_updates:
         settings = replace(
             settings,
             detection=replace(settings.detection, **detection_updates),
+        )
+    if tracking_updates:
+        settings = replace(
+            settings,
+            tracking=replace(settings.tracking, **tracking_updates),
         )
     if args.host:
         settings = replace(settings, host=args.host)

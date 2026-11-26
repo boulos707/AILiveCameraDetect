@@ -18,6 +18,7 @@ from errors import (
     ModelLoadError,
     ModelWeightsMissingError,
 )
+from ingest import EventPublisher
 from stream import mjpeg_response
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning('YOLO detection is unavailable: %s', exc)
 
     camera = CameraManager(settings.camera, detector)
+    publisher = EventPublisher(settings.ingest, detector)
+    publisher.start()
 
     app = FastAPI(
         title='Kitchen Safety Camera Service',
@@ -60,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.detector = detector
     app.state.camera = camera
+    app.state.ingest = publisher
 
     app.add_middleware(
         CORSMiddleware,
@@ -86,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             'service': 'Kitchen Safety Camera Service',
             'docs': '/docs',
             'stream': '/api/camera/stream',
+            'ingest_status': '/api/ingest/status',
         }
 
     @app.get('/health')
@@ -104,6 +109,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def detection_events() -> dict:
         events = [event.as_dict() for event in detector.events]
         return {'count': len(events), 'events': events}
+
+    @app.get('/api/ingest/status')
+    def ingest_status() -> dict:
+        return publisher.status().as_dict()
 
     @app.post('/api/camera/start')
     def start_camera() -> dict:

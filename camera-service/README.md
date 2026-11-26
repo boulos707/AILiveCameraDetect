@@ -14,10 +14,12 @@ camera-service/
 ├── detector.py       # Existing YOLO ensemble, class mapping, drawing
 ├── tracker.py        # ByteTrack worker IDs, PPE ownership, violation events
 ├── stream.py         # MJPEG generator
-├── config.py         # Camera and detection configuration
+├── config.py         # Camera, detection, tracking, and ingest configuration
+├── ingest.py         # Background publisher to the Laravel API
 ├── errors.py         # Camera and detection exceptions
 ├── test_camera.py    # Webcam smoke test
 ├── test_tracker.py   # ByteTrack and violation-event unit tests
+├── test_ingest.py    # Publisher unit tests
 └── requirements.txt
 ```
 
@@ -113,8 +115,18 @@ Environment variables are read at startup:
 | `TRACK_REEMIT_COOLDOWN` | `30.0` | Minimum seconds between repeated events of the same type per worker |
 | `TRACK_MAX_EVENTS` | `200` | Number of recent events kept in memory |
 | `TRACK_FUSE_SCORE` | `true` | Fuse detection confidence into association cost |
+| `LARAVEL_INGEST_ENABLED` | `false` | Forward confirmed events to Laravel |
+| `LARAVEL_INGEST_URL` | `http://127.0.0.1:8001/api/v1/ingest/violation-events` | Laravel ingest endpoint |
+| `LARAVEL_INGEST_API_KEY` | empty | Must match Laravel's `INGEST_API_KEY`; publisher will not start when empty |
+| `LARAVEL_INGEST_TIMEOUT` | `5.0` | HTTP timeout in seconds |
+| `LARAVEL_INGEST_INTERVAL` | `2.0` | Seconds between publish attempts |
+| `LARAVEL_INGEST_BATCH_SIZE` | `50` | Maximum events per request |
+| `LARAVEL_CAMERA_NAME` | `kitchen-camera-01` | Session name reported to Laravel |
+| `LARAVEL_CAMERA_LOCATION` | `Main kitchen` | Session location reported to Laravel |
 
 Camera settings such as `CAMERA_INDEX`, `CAMERA_WIDTH`, `CAMERA_HEIGHT`, `CAMERA_FPS`, and `CAMERA_CORS_ORIGINS` still work as before.
+
+The service reads environment variables with `os.getenv`; it does not auto-load a `.env` file. Use `camera-service/.env.example` as a template and export the values in your shell (for example, `set -a; source .env; set +a` in Git Bash).
 
 YOLO inference runs on its own background thread at `YOLO_INFER_FPS`. The four checkpoints run concurrently. Only the slow hairnet/gloves checkpoint uses `YOLO_PPE_IMAGE_SIZE=320`; the construction PPE checkpoint must stay at `640`, because at `320` it stops producing `NO-Mask` on a live webcam frame. This keeps a full detection pass around `0.6 s` instead of `1.45 s`, without changing any weights file.
 
@@ -153,6 +165,28 @@ Event shape:
 
 `violation_type` is one of `NO-Gloves`, `NO-Mask`, or `NO-Hairnet`. `confidence` is the strongest detection confidence seen during the confirmation window. Events are also included in `last_detection.events` in `/api/camera/status`, and overlays show the temporary worker ID on each box.
 
+## Forwarding events to Laravel
+
+`ingest.py` runs a daemon thread that watches the in-memory event buffer and POSTs new events to Laravel in batches. It uses only the Python standard library (`urllib`), so detection never depends on Laravel being available.
+
+- Failed batches stay queued and are retried in order with the next interval.
+- Events already sent are skipped with a local seen-event set.
+- HTTP requests include `X-Ingest-Key` from `LARAVEL_INGEST_API_KEY`.
+- Laravel deduplicates by event content, so retries and worker/event IDs that reset on Start/Stop do not create duplicate rows.
+- Laravel polls `/api/detection/events` as a catch-up path when the webhook was missed.
+
+Example:
+
+```bash
+export LARAVEL_INGEST_ENABLED=true
+export LARAVEL_INGEST_API_KEY=change-me
+export LARAVEL_CAMERA_NAME=kitchen-camera-01
+export LARAVEL_CAMERA_LOCATION="Main kitchen"
+python main.py
+```
+
+Check `GET /api/ingest/status` for `enabled`, `pending`, `sent`, `failed`, `batches`, `last_error`, and `last_sent_at`.
+
 ## API
 
 | Method | Endpoint | Description |
@@ -165,6 +199,7 @@ Event shape:
 | `POST` | `/api/camera/stop` | Stop capture and release camera |
 | `GET` | `/api/camera/snapshot` | Latest annotated JPEG frame |
 | `GET` | `/api/camera/stream` | Annotated MJPEG stream |
+| `GET` | `/api/ingest/status` | Laravel event-publisher counters |
 | `GET` | `/docs` | Swagger UI |
 
 Example `/api/detection/status`:
@@ -224,9 +259,10 @@ CORS is enabled for common localhost React ports. Override with `CAMERA_CORS_ORI
 
 ```bash
 python test_tracker.py -v
+python -m unittest test_ingest -v
 ```
 
-This checks Hungarian association, stable temporary IDs, low-confidence recovery, PPE ownership, confirmation, and event de-duplication without a camera or model weights.
+The tracker suite checks Hungarian association, stable temporary IDs, low-confidence recovery, PPE ownership, confirmation, and event de-duplication without a camera or model weights. The ingest suite checks payload shape, batching, retry queueing, and status counters without network access.
 
 ## Test camera
 

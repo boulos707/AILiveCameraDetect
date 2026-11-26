@@ -178,10 +178,53 @@ class TrackingConfig:
 
 
 @dataclass(frozen=True)
+class IngestConfig:
+    """HTTP forwarding of confirmed violation events to the Laravel API."""
+
+    enabled: bool = False
+    url: str = 'http://127.0.0.1:8001/api/v1/ingest/violation-events'
+    api_key: str = ''
+    timeout: float = 5.0
+    interval: float = 2.0
+    batch_size: int = 50
+    camera_name: str = 'kitchen-camera-01'
+    camera_location: str = 'Main kitchen'
+
+    def __post_init__(self) -> None:
+        if not self.url.startswith(('http://', 'https://')):
+            raise ValueError('ingest url must start with http:// or https://')
+        if self.timeout <= 0:
+            raise ValueError('ingest timeout must be greater than 0')
+        if self.interval <= 0:
+            raise ValueError('ingest interval must be greater than 0')
+        if self.batch_size < 1:
+            raise ValueError('ingest batch_size must be at least 1')
+        if not self.camera_name.strip():
+            raise ValueError('ingest camera_name cannot be empty')
+
+    @classmethod
+    def from_env(cls) -> 'IngestConfig':
+        return cls(
+            enabled=_env_bool('LARAVEL_INGEST_ENABLED', False),
+            url=os.getenv(
+                'LARAVEL_INGEST_URL',
+                'http://127.0.0.1:8001/api/v1/ingest/violation-events',
+            ),
+            api_key=os.getenv('LARAVEL_INGEST_API_KEY', ''),
+            timeout=_env_float('LARAVEL_INGEST_TIMEOUT', 5.0),
+            interval=_env_float('LARAVEL_INGEST_INTERVAL', 2.0),
+            batch_size=_env_int('LARAVEL_INGEST_BATCH_SIZE', 50),
+            camera_name=os.getenv('LARAVEL_CAMERA_NAME', 'kitchen-camera-01'),
+            camera_location=os.getenv('LARAVEL_CAMERA_LOCATION', 'Main kitchen'),
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
     camera: CameraConfig
     detection: DetectionConfig
     tracking: TrackingConfig = field(default_factory=TrackingConfig)
+    ingest: IngestConfig = field(default_factory=IngestConfig)
     host: str = '127.0.0.1'
     port: int = 8000
     cors_origins: tuple[str, ...] = (
@@ -203,6 +246,7 @@ class Settings:
             camera=CameraConfig.from_env(),
             detection=DetectionConfig.from_env(),
             tracking=TrackingConfig.from_env(),
+            ingest=IngestConfig.from_env(),
             host=os.getenv('CAMERA_HOST', '127.0.0.1'),
             port=_env_int('CAMERA_PORT', 8000),
             cors_origins=cors_origins,

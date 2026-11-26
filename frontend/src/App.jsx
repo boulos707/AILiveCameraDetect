@@ -21,6 +21,16 @@ import {
   X,
 } from 'lucide-react'
 import { getCameraStatus, startCamera, stopCamera } from './api/camera'
+import {
+  clearAuthToken,
+  getCurrentUser,
+  getMonitoringStats,
+  getViolationEvidence,
+  getViolationHistory,
+  login,
+  logout,
+  setAuthToken,
+} from './api/laravel'
 import { CAMERA_STREAM_URL } from './config'
 
 const navItems = [
@@ -30,61 +40,59 @@ const navItems = [
   { label: 'Settings', icon: Settings },
 ]
 
-const stats = [
-  {
-    label: 'Workers Detected',
-    value: '12',
-    note: 'Across 3 active zones',
-    icon: Users,
-    tone: 'blue',
-  },
-  {
-    label: 'PPE Violations',
-    value: '3',
-    note: 'Requires attention',
-    icon: AlertTriangle,
-    tone: 'amber',
-  },
-  {
-    label: 'Compliant Workers',
-    value: '9',
-    note: '75% compliance rate',
-    icon: CheckCircle2,
-    tone: 'green',
-  },
-]
+const VIOLATION_META = {
+  'NO-Mask': { title: 'Missing Masks', icon: Wind, severity: 'High' },
+  'NO-Gloves': { title: 'Missing Gloves', icon: Hand, severity: 'High' },
+  'NO-Hairnet': { title: 'Missing Hairnets', icon: HardHat, severity: 'Medium' },
+}
 
-const violations = [
-  {
-    id: 'V-1042',
-    title: 'Missing Gloves',
-    worker: 'Worker #04',
-    location: 'Prep Station 2',
-    time: '10:42 AM',
-    severity: 'High',
-    icon: Hand,
-  },
-  {
-    id: 'V-1041',
-    title: 'Missing Masks',
-    worker: 'Worker #07',
-    location: 'Cooking Line',
-    time: '10:39 AM',
-    severity: 'Medium',
-    icon: Wind,
-  },
-  {
-    id: 'V-1039',
-    title: 'Missing Hairnets',
-    worker: 'Worker #12',
-    location: 'Assembly Area',
-    time: '10:31 AM',
-    severity: 'Low',
-    icon: HardHat,
-  },
-]
+const FALLBACK_META = {
+  title: 'PPE Violation',
+  icon: AlertTriangle,
+  severity: 'Medium',
+}
 
-function Sidebar({ isOpen, onClose }) {
+function metaFor(type) {
+  return VIOLATION_META[type] || FALLBACK_META
+}
+
+function formatTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+function formatDateTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function initials(name) {
+  return (name || 'SM')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('')
+}
+
+function Sidebar({ isOpen, onClose, user, onLogin, onLogout, authBusy, authError }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+
+  function handleSubmit(event) {
+    event.preventDefault()
+    onLogin({ email, password })
+    setPassword('')
+  }
+
   return (
     <>
       {isOpen && <div className="sidebar-backdrop" onClick={onClose} aria-hidden="true" />}
@@ -126,16 +134,53 @@ function Sidebar({ isOpen, onClose }) {
             </div>
             <div>
               <p className="system-card__title">System Status</p>
-              <p className="system-card__text">All sensors online</p>
+              <p className="system-card__text">
+                {user ? 'Backend connected' : 'Backend not connected'}
+              </p>
             </div>
           </div>
-          <div className="user-card">
-            <div className="avatar">AM</div>
-            <div className="user-card__info">
-              <p className="user-card__name">Ahmed Mohammed</p>
-              <p className="user-card__role">Safety Manager</p>
+
+          {user ? (
+            <div className="user-card">
+              <div className="avatar">{initials(user.name)}</div>
+              <div className="user-card__info">
+                <p className="user-card__name">{user.name}</p>
+                <p className="user-card__role">Safety Manager</p>
+              </div>
+              <button
+                type="button"
+                className="user-card__logout"
+                onClick={onLogout}
+                aria-label="Disconnect from backend"
+              >
+                <X size={15} />
+              </button>
             </div>
-          </div>
+          ) : (
+            <form className="auth-card" onSubmit={handleSubmit}>
+              <p className="auth-card__title">Connect to backend</p>
+              <input
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="Email"
+                autoComplete="username"
+                required
+              />
+              <input
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password"
+                autoComplete="current-password"
+                required
+              />
+              <button type="submit" className="btn btn--connect" disabled={authBusy}>
+                {authBusy ? 'Connecting…' : 'Sign in'}
+              </button>
+              {authError && <p className="auth-error" role="alert">{authError}</p>}
+            </form>
+          )}
         </div>
       </aside>
     </>
@@ -240,7 +285,7 @@ function MonitoringControls({ isMonitoring, isBusy, error, onStart, onStop }) {
             </p>
             <p className="control-status__text">
               {isMonitoring
-                ? 'Webcam feed is live. AI detection is not active yet.'
+                ? 'Webcam feed is live. Confirmed PPE violations are sent to the backend.'
                 : 'Start the camera to show the live feed on the dashboard.'}
             </p>
           </div>
@@ -270,49 +315,148 @@ function MonitoringControls({ isMonitoring, isBusy, error, onStart, onStop }) {
         </div>
 
         <p className="controls-note">
-          Camera streaming is connected. PPE detection will be added in the next phase.
+          Evidence snapshots and violation events are stored in PostgreSQL by Laravel.
         </p>
       </div>
     </section>
   )
 }
 
-function CurrentViolations() {
+function CurrentViolations({ violations, total, error, onViewHistory }) {
+  const items = violations.slice(0, 3)
+
   return (
     <section className="panel violations-panel">
       <header className="panel-header">
         <div className="panel-header__title">
           <h2>Current Violations</h2>
-          <p>PPE issues detected in the latest scan</p>
+          <p>Latest confirmed PPE events</p>
         </div>
-        <span className="count-badge">{violations.length}</span>
+        <span className="count-badge">{total}</span>
       </header>
 
+      {error && <p className="data-error" role="alert">{error}</p>}
+
       <div className="violation-list">
-        {violations.map(({ id, title, worker, location, time, severity, icon: Icon }) => (
-          <article className="violation-item" key={id}>
-            <div className={`violation-icon violation-icon--${severity.toLowerCase()}`}>
-              <Icon size={19} strokeWidth={2} />
-            </div>
-            <div className="violation-info">
-              <div className="violation-info__top">
-                <h3>{title}</h3>
-                <span className={`severity severity--${severity.toLowerCase()}`}>{severity}</span>
+        {items.length === 0 && !error && (
+          <p className="empty-state">No violation events recorded yet.</p>
+        )}
+
+        {items.map((item) => {
+          const { title, icon: Icon, severity } = metaFor(item.violation_type)
+          return (
+            <article className="violation-item" key={item.id}>
+              <div className={`violation-icon violation-icon--${severity.toLowerCase()}`}>
+                <Icon size={19} strokeWidth={2} />
               </div>
-              <p className="violation-meta">
-                {worker} <span>·</span> {location}
-              </p>
-              <p className="violation-time">
-                <Clock3 size={13} /> {time}
-              </p>
-            </div>
-          </article>
-        ))}
+              <div className="violation-info">
+                <div className="violation-info__top">
+                  <h3>{title}</h3>
+                  <span className={`severity severity--${severity.toLowerCase()}`}>{severity}</span>
+                </div>
+                <p className="violation-meta">
+                  {item.temporary_worker_id} <span>·</span> {item.camera_location || 'Kitchen'}
+                </p>
+                <p className="violation-time">
+                  <Clock3 size={13} /> {formatDateTime(item.occurred_at)}
+                  <span className="confidence-tag">{Math.round(Number(item.confidence) * 100)}%</span>
+                </p>
+              </div>
+            </article>
+          )
+        })}
       </div>
 
-      <button type="button" className="view-all">
+      <button type="button" className="view-all" onClick={onViewHistory}>
         View violation history <span aria-hidden="true">→</span>
       </button>
+    </section>
+  )
+}
+
+function ViolationHistory({ rows, total, currentPage, lastPage, loading, error, filters, onFilter, onLoadMore, onViewEvidence }) {
+  return (
+    <section className="panel history-panel" id="violation-history">
+      <header className="panel-header">
+        <div className="panel-header__title">
+          <h2>Violation History</h2>
+          <p>{total} events stored in PostgreSQL</p>
+        </div>
+        <span className="count-badge">{rows.length}</span>
+      </header>
+
+      <div className="history-filters">
+        <select
+          value={filters.violation_type}
+          onChange={(event) => onFilter('violation_type', event.target.value)}
+          aria-label="Filter by violation type"
+        >
+          <option value="">All violation types</option>
+          <option value="NO-Mask">NO-Mask</option>
+          <option value="NO-Gloves">NO-Gloves</option>
+          <option value="NO-Hairnet">NO-Hairnet</option>
+        </select>
+        <input
+          type="date"
+          value={filters.from}
+          onChange={(event) => onFilter('from', event.target.value)}
+          aria-label="From date"
+        />
+        <input
+          type="date"
+          value={filters.to}
+          onChange={(event) => onFilter('to', event.target.value)}
+          aria-label="To date"
+        />
+      </div>
+
+      {error && <p className="data-error" role="alert">{error}</p>}
+
+      <div className="history-list">
+        {rows.length === 0 && !loading && !error && (
+          <p className="empty-state">No events match these filters.</p>
+        )}
+
+        {rows.map((item) => {
+          const { title, icon: Icon } = metaFor(item.violation_type)
+          return (
+            <article className="history-row" key={item.id}>
+              <div className="history-row__type">
+                <Icon size={16} />
+                <span>{title}</span>
+              </div>
+              <div className="history-row__worker">{item.temporary_worker_id}</div>
+              <div className="history-row__camera">
+                <MapPin size={13} />
+                {item.camera_location || item.camera_name || '—'}
+              </div>
+              <div className="history-row__time">{formatDateTime(item.occurred_at)}</div>
+              <div className="history-row__confidence">
+                {Math.round(Number(item.confidence) * 100)}%
+              </div>
+              <div className="history-row__evidence">
+                {item.evidence_path || item.evidence_url ? (
+                  <button
+                    type="button"
+                    className="evidence-link"
+                    onClick={() => onViewEvidence(item)}
+                  >
+                    Evidence
+                  </button>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+            </article>
+          )
+        })}
+      </div>
+
+      {currentPage < lastPage && (
+        <button type="button" className="view-all" onClick={onLoadMore} disabled={loading}>
+          {loading ? 'Loading…' : 'Load more'}
+        </button>
+      )}
     </section>
   )
 }
@@ -325,6 +469,18 @@ export default function App() {
   const [resolution, setResolution] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [now, setNow] = useState(new Date())
+
+  const [user, setUser] = useState(null)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState('')
+
+  const [stats, setStats] = useState(null)
+  const [statsError, setStatsError] = useState('')
+  const [history, setHistory] = useState({ data: [], current_page: 1, last_page: 1, total: 0 })
+  const [historyError, setHistoryError] = useState('')
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [filters, setFilters] = useState({ violation_type: '', from: '', to: '' })
+  const [showHistory, setShowHistory] = useState(false)
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000)
@@ -349,6 +505,59 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!getAuthToken()) return
+    let active = true
+
+    getCurrentUser()
+      .then((data) => {
+        if (active) setUser(data.user || data)
+      })
+      .catch(() => {
+        if (!active) return
+        clearAuthToken()
+        setAuthError('Session expired. Please sign in again.')
+      })
+
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+
+    async function load() {
+      try {
+        const data = await getMonitoringStats()
+        if (active) {
+          setStats(data)
+          setStatsError('')
+        }
+      } catch (error) {
+        if (active) setStatsError(error.message)
+      }
+
+      try {
+        const data = await getViolationHistory({ ...filters, per_page: 10 })
+        if (active) {
+          setHistory(data)
+          setHistoryError('')
+        }
+      } catch (error) {
+        if (active) setHistoryError(error.message)
+      }
+    }
+
+    load()
+    const timer = setInterval(load, 15000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [user, filters])
+
   const time = now.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
@@ -365,6 +574,32 @@ export default function App() {
     error.status === 409 && error.code === 'CameraAlreadyRunningError'
   const isNotRunning = (error) =>
     error.status === 409 && error.code === 'CameraNotRunningError'
+
+  async function handleLogin(credentials) {
+    setAuthBusy(true)
+    setAuthError('')
+    try {
+      const data = await login(credentials)
+      setAuthToken(data.token)
+      setUser(data.user || (await getCurrentUser()).user)
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logout()
+    } catch {
+      // Always clear the local session, even if the token was already revoked.
+    }
+    clearAuthToken()
+    setUser(null)
+    setStats(null)
+    setHistory({ data: [], current_page: 1, last_page: 1, total: 0 })
+  }
 
   async function handleStart() {
     setIsBusy(true)
@@ -419,9 +654,84 @@ export default function App() {
     setIsMonitoring(false)
   }
 
+  function handleFilter(key, value) {
+    setFilters((current) => ({ ...current, [key]: value }))
+  }
+
+  async function handleLoadMore() {
+    setHistoryLoading(true)
+    try {
+      const data = await getViolationHistory({
+        ...filters,
+        per_page: 10,
+        page: history.current_page + 1,
+      })
+      setHistory((current) => ({ ...data, data: [...current.data, ...data.data] }))
+    } catch (error) {
+      setHistoryError(error.message)
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  async function handleViewEvidence(item) {
+    try {
+      const blob = await getViolationEvidence(item.id)
+      const url = URL.createObjectURL(blob)
+      const preview = window.open(url, '_blank', 'noopener,noreferrer')
+
+      if (!preview) {
+        window.location.assign(url)
+      }
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch (error) {
+      setHistoryError(error.message)
+    }
+  }
+
+  function handleViewHistory() {
+    setShowHistory(true)
+    document.getElementById('violation-history')?.scrollIntoView({ behavior: 'smooth' })
+  }
+
+  const statCards = [
+    {
+      label: 'Violation Events',
+      value: stats ? stats.events_today : '—',
+      note: stats ? `${stats.total_events} recorded all-time` : 'Connect to Laravel to see statistics',
+      icon: AlertTriangle,
+      tone: 'amber',
+    },
+    {
+      label: 'Workers Tracked',
+      value: stats ? stats.unique_workers : '—',
+      note: 'Temporary camera IDs',
+      icon: Users,
+      tone: 'blue',
+    },
+    {
+      label: 'Avg Confidence',
+      value: stats && stats.average_confidence !== null
+        ? `${Math.round(Number(stats.average_confidence) * 100)}%`
+        : '—',
+      note: stats ? `Last event ${formatTime(stats.last_event_at)}` : 'Awaiting backend data',
+      icon: CheckCircle2,
+      tone: 'green',
+    },
+  ]
+
   return (
     <div className="app-shell">
-      <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <Sidebar
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        user={user}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+        authBusy={authBusy}
+        authError={authError}
+      />
 
       <main className="main-content">
         <header className="topbar">
@@ -448,7 +758,7 @@ export default function App() {
               <Bell size={19} />
               <span className="notification-dot" />
             </button>
-            <div className="topbar-avatar">AM</div>
+            <div className="topbar-avatar">{initials(user?.name || 'Guest')}</div>
           </div>
         </header>
 
@@ -464,8 +774,10 @@ export default function App() {
             </div>
           </div>
 
+          {statsError && <p className="data-error" role="alert">{statsError}</p>}
+
           <section className="stats-grid" aria-label="Monitoring statistics">
-            {stats.map((stat) => (
+            {statCards.map((stat) => (
               <StatCard key={stat.label} {...stat} />
             ))}
           </section>
@@ -486,9 +798,29 @@ export default function App() {
                 onStart={handleStart}
                 onStop={handleStop}
               />
-              <CurrentViolations />
+              <CurrentViolations
+                violations={history.data}
+                total={history.total}
+                error={historyError}
+                onViewHistory={handleViewHistory}
+              />
             </div>
           </div>
+
+          {showHistory && (
+            <ViolationHistory
+              rows={history.data}
+              total={history.total}
+              currentPage={history.current_page}
+              lastPage={history.last_page}
+              loading={historyLoading}
+              error={historyError}
+              filters={filters}
+              onFilter={handleFilter}
+              onLoadMore={handleLoadMore}
+              onViewEvidence={handleViewEvidence}
+            />
+          )}
         </div>
       </main>
     </div>

@@ -108,7 +108,7 @@ class CameraManager:
                 logger.debug('Camera was already stopped during start timeout')
 
             raise CameraUnavailableError(
-                f'Timed out starting camera index {self.config.camera_index}'
+                f'Timed out starting camera source {self.config.camera_source!r}'
             )
 
         with self._condition:
@@ -173,6 +173,8 @@ class CameraManager:
                 'state': self._state,
                 'running': self._running,
                 'camera_index': self.config.camera_index,
+                'camera_source': self.config.camera_source,
+                'source_type': 'network' if isinstance(self.config.camera_source, str) else 'local',
                 'requested_resolution': {
                     'width': self.config.width or None,
                     'height': self.config.height or None,
@@ -295,20 +297,45 @@ class CameraManager:
             )
 
             consecutive_failures = 0
+            reconnects = 0
             while not self._stop_event.is_set():
                 ok, frame = capture.read()
                 if not ok or frame is None or frame.size == 0:
                     consecutive_failures += 1
                     if consecutive_failures >= self.config.max_read_failures:
+                        if reconnects < self.config.reconnect_attempts and not self._stop_event.is_set():
+                            reconnects += 1
+                            logger.warning(
+                                'Frame read failed (%s/%s); reconnecting to source %r (%s/%s)',
+                                consecutive_failures,
+                                self.config.max_read_failures,
+                                self.config.camera_source,
+                                reconnects,
+                                self.config.reconnect_attempts,
+                            )
+                            try:
+                                capture.release()
+                            except Exception:
+                                pass
+                            time.sleep(self.config.reconnect_delay)
+                            try:
+                                capture = self._open_capture()
+                                self._configure_capture(capture)
+                                consecutive_failures = 0
+                                continue
+                            except Exception as reconnect_error:
+                                logger.warning('Reconnect failed: %s', reconnect_error)
+                                continue
                         raise CameraReadError(
                             f'Failed to read {consecutive_failures} consecutive frames '
-                            f'from camera index {self.config.camera_index}'
+                            f'from camera source {self.config.camera_source!r}'
                         )
                     logger.warning('Frame read failed (%s/%s)', consecutive_failures, self.config.max_read_failures)
                     time.sleep(0.05)
                     continue
 
                 consecutive_failures = 0
+                reconnects = 0
                 self._publish_frame(frame, capture)
 
         except Exception as exc:
@@ -355,6 +382,21 @@ class CameraManager:
                 self._condition.notify_all()
 
     def _open_capture(self):
+        source = self.config.camera_source
+        # Network streams (RTSP/HTTP/file paths) should use default FFmpeg backend.
+        if isinstance(source, str):
+            capture = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+            if not capture.isOpened():
+                capture.release()
+                capture = cv2.VideoCapture(source)
+            if not capture.isOpened():
+                capture.release()
+                raise CameraUnavailableError(
+                    f'Unable to open camera source {source!r}. '
+                    'Check the RTSP/URL, credentials, and network access.'
+                )
+            return capture
+
         backends = []
         if os.name == 'nt' and hasattr(cv2, 'CAP_DSHOW'):
             backends.append(cv2.CAP_DSHOW)

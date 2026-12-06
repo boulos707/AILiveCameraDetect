@@ -84,6 +84,30 @@ python main.py --ppe-image-size 320
 python main.py --no-detection
 ```
 
+### Camera source (laptop webcam or IP camera / RTSP)
+
+The service supports both local webcams and network camera streams (RTSP/HTTP/file path) through `CAMERA_SOURCE`.
+
+Local webcam (default):
+
+```bash
+export CAMERA_SOURCE=0
+python main.py
+```
+
+IP camera / RTSP:
+
+```bash
+export CAMERA_SOURCE='rtsp://user:password@192.168.1.50:554/stream1'
+python main.py
+```
+
+Notes:
+- `CAMERA_SOURCE` takes precedence; `CAMERA_INDEX` still works for local webcams.
+- RTSP uses OpenCV/FFmpeg; ensure the URL is reachable from the machine running the service.
+- For unstable streams tune: `CAMERA_MAX_READ_FAILURES`, `CAMERA_RECONNECT_ATTEMPTS`, `CAMERA_RECONNECT_DELAY`.
+- Detection, ByteTrack IDs/events, MJPEG streaming, and Laravel ingest behave the same for webcam and RTSP sources.
+
 `--no-detection` streams the raw camera feed without YOLO overlays. `--no-parallel-inference` and `--no-spatial-filter` are available for debugging. `--no-tracking` disables worker IDs and events; `--confirm-frames N` and `--event-cooldown SECONDS` tune confirmation.
 
 ## Configuration

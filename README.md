@@ -178,6 +178,32 @@ REPORT_DIRECTORY=reports   # default: reports
 
 Generated PDF path is saved on the report record (`reports.pdf_path`).
 
+## IP camera / RTSP support
+
+The Python camera service can use either the laptop webcam or an IP camera stream.
+
+```bash
+cd camera-service
+
+# Laptop webcam (default)
+set CAMERA_SOURCE=0            # PowerShell: $env:CAMERA_SOURCE='0'
+python main.py
+
+# IP camera / RTSP
+set CAMERA_SOURCE=rtsp://user:password@192.168.1.50:554/stream1
+python main.py
+```
+
+Optional stability settings for RTSP:
+
+```bash
+set CAMERA_MAX_READ_FAILURES=5
+set CAMERA_RECONNECT_ATTEMPTS=10
+set CAMERA_RECONNECT_DELAY=1.5
+```
+
+The same detection, ByteTrack tracking, MJPEG stream, and Laravel ingest pipeline is used for both webcam and RTSP sources.
+
 ## Default URLs
 
 | Service | URL |

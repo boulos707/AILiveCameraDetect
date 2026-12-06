@@ -339,6 +339,7 @@ function CurrentViolations({ violations, total, error, onViewHistory }) {
         <span className="count-badge">{total}</span>
       </header>
 
+      {!onGenerate && <p className="empty-state">Sign in from the sidebar to load and generate reports.</p>}
       {error && <p className="data-error" role="alert">{error}</p>}
 
       <div className="violation-list">
@@ -536,6 +537,7 @@ export default function App() {
 
   const [stats, setStats] = useState(null)
   const [statsError, setStatsError] = useState('')
+  const [statsLoading, setStatsLoading] = useState(false)
   const [history, setHistory] = useState({ data: [], current_page: 1, last_page: 1, total: 0 })
   const [historyError, setHistoryError] = useState('')
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -593,24 +595,30 @@ export default function App() {
     if (!user) return
     let active = true
 
-    async function load() {
+    async function load(initial = false) {
+      if (initial) setStatsLoading(true)
       try {
         const data = await getMonitoringStats()
         if (active) { setStats(data); setStatsError('') }
       } catch (error) {
         if (active) setStatsError(error.message)
+      } finally {
+        if (active && initial) setStatsLoading(false)
       }
 
+      if (initial) setHistoryLoading(true)
       try {
         const data = await getViolationHistory({ ...filters, per_page: 10 })
         if (active) { setHistory(data); setHistoryError('') }
       } catch (error) {
         if (active) setHistoryError(error.message)
+      } finally {
+        if (active && initial) setHistoryLoading(false)
       }
     }
 
-    load()
-    const timer = setInterval(load, 15000)
+    load(true)
+    const timer = setInterval(() => load(false), 15000)
     return () => { active = false; clearInterval(timer) }
   }, [user, filters])
 
@@ -882,6 +890,7 @@ export default function App() {
           </div>
 
           {statsError && <p className="data-error" role="alert">{statsError}</p>}
+          {statsLoading && <p className="empty-state">Loading monitoring data…</p>}
 
           <section className="stats-grid" aria-label="Monitoring statistics">
             {statCards.map((stat) => (

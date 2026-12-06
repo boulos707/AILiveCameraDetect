@@ -80,6 +80,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
         key: value
         for key, value in {
             'camera_index': args.camera_index,
+            'camera_source': args.camera_index,
             'width': args.width,
             'height': args.height,
             'fps': args.fps,

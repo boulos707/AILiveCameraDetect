@@ -32,9 +32,23 @@ DEFAULT_WEIGHTS_DIR = (
 )
 
 
+def _env_source(name: str, default: int | str = 0) -> int | str:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    value = value.strip()
+    if value == '':
+        return default
+    # Allow local webcam indexes ("0", "1") and network URLs (rtsp://, http://, file path).
+    if value.lstrip('-').isdigit():
+        return int(value)
+    return value
+
+
 @dataclass(frozen=True)
 class CameraConfig:
     camera_index: int = 0
+    camera_source: int | str = 0
     width: int = 640
     height: int = 480
     fps: int = 30
@@ -43,10 +57,14 @@ class CameraConfig:
     stop_timeout: float = 5.0
     frame_timeout: float = 5.0
     max_read_failures: int = 5
+    reconnect_attempts: int = 5
+    reconnect_delay: float = 1.0
 
     def __post_init__(self) -> None:
-        if self.camera_index < 0:
-            raise ValueError('camera_index must be 0 or greater')
+        if isinstance(self.camera_source, int) and self.camera_source < 0:
+            raise ValueError('camera_source index must be 0 or greater')
+        if isinstance(self.camera_source, str) and not self.camera_source.strip():
+            raise ValueError('camera_source cannot be empty')
         if self.width < 0 or self.height < 0:
             raise ValueError('width and height cannot be negative')
         if self.fps <= 0:
@@ -55,11 +73,18 @@ class CameraConfig:
             raise ValueError('jpeg_quality must be between 1 and 100')
         if self.max_read_failures < 1:
             raise ValueError('max_read_failures must be at least 1')
+        if self.reconnect_attempts < 0:
+            raise ValueError('reconnect_attempts cannot be negative')
+        if self.reconnect_delay < 0:
+            raise ValueError('reconnect_delay cannot be negative')
 
     @classmethod
     def from_env(cls) -> 'CameraConfig':
+        source = _env_source('CAMERA_SOURCE', _env_int('CAMERA_INDEX', 0))
+        index = source if isinstance(source, int) else 0
         return cls(
-            camera_index=_env_int('CAMERA_INDEX', 0),
+            camera_index=index,
+            camera_source=source,
             width=_env_int('CAMERA_WIDTH', 640),
             height=_env_int('CAMERA_HEIGHT', 480),
             fps=_env_int('CAMERA_FPS', 30),
@@ -68,6 +93,8 @@ class CameraConfig:
             stop_timeout=_env_float('CAMERA_STOP_TIMEOUT', 5.0),
             frame_timeout=_env_float('CAMERA_FRAME_TIMEOUT', 5.0),
             max_read_failures=_env_int('CAMERA_MAX_READ_FAILURES', 5),
+            reconnect_attempts=_env_int('CAMERA_RECONNECT_ATTEMPTS', 5),
+            reconnect_delay=_env_float('CAMERA_RECONNECT_DELAY', 1.0),
         )
 
 

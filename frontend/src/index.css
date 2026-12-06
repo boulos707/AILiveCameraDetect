@@ -1204,6 +1204,24 @@ button:focus-visible {
   text-decoration: underline;
 }
 
+.report-row {
+  grid-template-columns: 1.4fr 0.7fr 0.7fr 1.4fr 0.5fr 0.8fr;
+}
+.report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 12px 14px;
+  border-top: 1px solid #e5e7eb;
+  color: #4b5563;
+  font-size: 12px;
+}
+.btn--start:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+
 /* Responsive */
 @media (max-width: 1180px) {
   .workspace-grid {

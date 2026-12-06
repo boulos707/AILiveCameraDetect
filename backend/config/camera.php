@@ -30,4 +30,8 @@ return [
 
     'evidence_directory' => env('EVIDENCE_DIRECTORY', 'evidence'),
 
+    'report_disk' => env('REPORT_DISK', env('EVIDENCE_DISK', 'local')),
+
+    'report_directory' => env('REPORT_DIRECTORY', 'reports'),
+
 ];

@@ -23,8 +23,11 @@ import {
 import { getCameraStatus, startCamera, stopCamera } from './api/camera'
 import {
   clearAuthToken,
+  downloadReport,
+  generateReport,
   getCurrentUser,
   getMonitoringStats,
+  getReports,
   getViolationEvidence,
   getViolationHistory,
   login,
@@ -34,10 +37,8 @@ import {
 import { CAMERA_STREAM_URL } from './config'
 
 const navItems = [
-  { label: 'Dashboard', icon: LayoutDashboard },
-  { label: 'Live Monitoring', icon: Camera, active: true },
-  { label: 'Reports', icon: BarChart3 },
-  { label: 'Settings', icon: Settings },
+  { label: 'Live Monitoring', icon: Camera, page: 'monitoring' },
+  { label: 'Reports', icon: BarChart3, page: 'reports' },
 ]
 
 const VIOLATION_META = {
@@ -83,7 +84,7 @@ function initials(name) {
     .join('')
 }
 
-function Sidebar({ isOpen, onClose, user, onLogin, onLogout, authBusy, authError }) {
+function Sidebar({ isOpen, onClose, user, onLogin, onLogout, authBusy, authError, activePage, onNavigate }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
 
@@ -112,19 +113,22 @@ function Sidebar({ isOpen, onClose, user, onLogin, onLogout, authBusy, authError
 
         <nav className="sidebar__nav" aria-label="Main navigation">
           <p className="nav-label">MENU</p>
-          {navItems.map(({ label, icon: Icon, active }) => (
-            <button
-              key={label}
-              type="button"
-              className={`nav-item ${active ? 'nav-item--active' : ''}`}
-              aria-current={active ? 'page' : undefined}
-              onClick={onClose}
-            >
-              <Icon size={19} strokeWidth={1.9} />
-              <span>{label}</span>
-              {active && <span className="nav-item__dot" />}
-            </button>
-          ))}
+          {navItems.map(({ label, icon: Icon, page }) => {
+            const active = activePage === page
+            return (
+              <button
+                key={label}
+                type="button"
+                className={`nav-item ${active ? 'nav-item--active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => { onNavigate(page); onClose(); }}
+              >
+                <Icon size={19} strokeWidth={1.9} />
+                <span>{label}</span>
+                {active && <span className="nav-item__dot" />}
+              </button>
+            )
+          })}
         </nav>
 
         <div className="sidebar__footer">
@@ -461,7 +465,63 @@ function ViolationHistory({ rows, total, currentPage, lastPage, loading, error, 
   )
 }
 
+
+
+function ReportsPage({ reports, loading, error, onGenerate, generating, onDownload }) {
+  const rows = reports.data || []
+  return (
+    <div className="page-content">
+      <div className="page-intro">
+        <div>
+          <h2>Safety Reports</h2>
+          <p>Automatic 2-hour PPE compliance reports. Counts use stored violation events (deduped by event key), so repeated frames are not double-counted.</p>
+        </div>
+        <button type="button" className="btn btn--start" onClick={onGenerate} disabled={generating || !onGenerate}>
+          {generating ? 'Generating...' : 'Generate report now'}
+        </button>
+      </div>
+      {error && <p className="data-error" role="alert">{error}</p>}
+      <section className="panel history-panel">
+        <header className="panel-header">
+          <div className="panel-header__title">
+            <h2>Report History</h2>
+            <p>{reports.total || 0} reports saved in PostgreSQL</p>
+          </div>
+          <span className="count-badge">{rows.length}</span>
+        </header>
+        <div className="history-list">
+          {rows.length === 0 && !loading && !error && (
+            <p className="empty-state">No reports yet. The scheduler generates one every 2 hours (or generate one now).</p>
+          )}
+          {rows.map((report) => (
+            <article className="history-row report-row" key={report.id}>
+              <div className="history-row__type"><BarChart3 size={16} /><span>{report.name}</span></div>
+              <div className="history-row__worker">{report.unique_workers_detected} workers</div>
+              <div className="history-row__camera">{report.total_violation_events} violations</div>
+              <div className="history-row__time">{formatDateTime(report.period_start)} - {formatTime(report.period_end)}</div>
+              <div className="history-row__confidence">{Number(report.overall_compliance_percent).toFixed(1)}%</div>
+              <div className="history-row__evidence">
+                <button type="button" className="evidence-link" onClick={() => onDownload(report)}>Download PDF</button>
+              </div>
+            </article>
+          ))}
+        </div>
+        {rows[0] && (
+          <div className="report-legend">
+            <span>Latest: Gloves missing {rows[0].missing_gloves_count}</span>
+            <span>Masks missing {rows[0].missing_masks_count}</span>
+            <span>Hairnets missing {rows[0].missing_hairnets_count}</span>
+            <span>Gloves {Number(rows[0].gloves_compliance_percent).toFixed(1)}%</span>
+            <span>Masks {Number(rows[0].masks_compliance_percent).toFixed(1)}%</span>
+            <span>Hairnets {Number(rows[0].hairnets_compliance_percent).toFixed(1)}%</span>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
 export default function App() {
+  const [activePage, setActivePage] = useState('monitoring')
   const [isMonitoring, setIsMonitoring] = useState(false)
   const [isBusy, setIsBusy] = useState(false)
   const [cameraError, setCameraError] = useState('')
@@ -481,6 +541,11 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [filters, setFilters] = useState({ violation_type: '', from: '', to: '' })
   const [showHistory, setShowHistory] = useState(false)
+
+  const [reports, setReports] = useState({ data: [], current_page: 1, last_page: 1, total: 0 })
+  const [reportsError, setReportsError] = useState('')
+  const [reportsLoading, setReportsLoading] = useState(false)
+  const [generatingReport, setGeneratingReport] = useState(false)
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000)
@@ -531,20 +596,14 @@ export default function App() {
     async function load() {
       try {
         const data = await getMonitoringStats()
-        if (active) {
-          setStats(data)
-          setStatsError('')
-        }
+        if (active) { setStats(data); setStatsError('') }
       } catch (error) {
         if (active) setStatsError(error.message)
       }
 
       try {
         const data = await getViolationHistory({ ...filters, per_page: 10 })
-        if (active) {
-          setHistory(data)
-          setHistoryError('')
-        }
+        if (active) { setHistory(data); setHistoryError('') }
       } catch (error) {
         if (active) setHistoryError(error.message)
       }
@@ -552,11 +611,19 @@ export default function App() {
 
     load()
     const timer = setInterval(load, 15000)
-    return () => {
-      active = false
-      clearInterval(timer)
-    }
+    return () => { active = false; clearInterval(timer) }
   }, [user, filters])
+
+  useEffect(() => {
+    if (!user || activePage !== 'reports') return
+    let active = true
+    setReportsLoading(true)
+    getReports()
+      .then((data) => { if (active) { setReports(data); setReportsError('') } })
+      .catch((error) => { if (active) setReportsError(error.message) })
+      .finally(() => { if (active) setReportsLoading(false) })
+    return () => { active = false }
+  }, [user, activePage])
 
   const time = now.toLocaleTimeString([], {
     hour: '2-digit',
@@ -599,6 +666,8 @@ export default function App() {
     setUser(null)
     setStats(null)
     setHistory({ data: [], current_page: 1, last_page: 1, total: 0 })
+    setReports({ data: [], current_page: 1, last_page: 1, total: 0 })
+    setActivePage('monitoring')
   }
 
   async function handleStart() {
@@ -679,14 +748,40 @@ export default function App() {
       const blob = await getViolationEvidence(item.id)
       const url = URL.createObjectURL(blob)
       const preview = window.open(url, '_blank', 'noopener,noreferrer')
-
-      if (!preview) {
-        window.location.assign(url)
-      }
-
+      if (!preview) window.location.assign(url)
       window.setTimeout(() => URL.revokeObjectURL(url), 60000)
     } catch (error) {
       setHistoryError(error.message)
+    }
+  }
+
+  async function handleGenerateReport() {
+    setGeneratingReport(true)
+    setReportsError('')
+    try {
+      await generateReport({ hours: 2 })
+      const data = await getReports()
+      setReports(data)
+    } catch (error) {
+      setReportsError(error.message)
+    } finally {
+      setGeneratingReport(false)
+    }
+  }
+
+  async function handleDownloadReport(report) {
+    try {
+      const blob = await downloadReport(report.id)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `safety-report-${report.id}.pdf`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch (error) {
+      setReportsError(error.message)
     }
   }
 
@@ -731,6 +826,8 @@ export default function App() {
         onLogout={handleLogout}
         authBusy={authBusy}
         authError={authError}
+        activePage={activePage}
+        onNavigate={setActivePage}
       />
 
       <main className="main-content">
@@ -745,8 +842,8 @@ export default function App() {
               <Menu size={22} />
             </button>
             <div>
-              <p className="breadcrumb">Overview / Live Monitoring</p>
-              <h1 className="topbar__title">Live Monitoring</h1>
+              <p className="breadcrumb">Overview / {activePage === 'reports' ? 'Reports' : 'Live Monitoring'}</p>
+              <h1 className="topbar__title">{activePage === 'reports' ? 'Reports' : 'Live Monitoring'}</h1>
             </div>
           </div>
           <div className="topbar__right">
@@ -762,6 +859,16 @@ export default function App() {
           </div>
         </header>
 
+        {activePage === 'reports' ? (
+          <ReportsPage
+            reports={reports}
+            loading={reportsLoading}
+            error={reportsError}
+            onGenerate={user ? handleGenerateReport : null}
+            generating={generatingReport}
+            onDownload={handleDownloadReport}
+          />
+        ) : (
         <div className="page-content">
           <div className="page-intro">
             <div>
@@ -822,6 +929,7 @@ export default function App() {
             />
           )}
         </div>
+        )}
       </main>
     </div>
   )

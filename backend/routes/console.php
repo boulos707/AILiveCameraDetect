@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\GenerateSafetyReportCommand;
 use App\Console\Commands\SyncCameraEventsCommand;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -12,3 +13,7 @@ Artisan::command('inspire', function () {
 Schedule::command(SyncCameraEventsCommand::class)
     ->everyMinute()
     ->withoutOverlapping(5);
+
+Schedule::command(GenerateSafetyReportCommand::class)
+    ->everyTwoHours()
+    ->withoutOverlapping(30);

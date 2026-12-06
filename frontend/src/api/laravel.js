@@ -111,3 +111,39 @@ export async function getViolationEvidence(id) {
 
   return response.blob()
 }
+
+export function getReports(page = 1) {
+  return request(`/api/v1/reports?page=${page}&per_page=10`)
+}
+
+export function generateReport(payload = {}) {
+  return request('/api/v1/reports', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function downloadReport(id) {
+  let response
+  try {
+    response = await fetch(`${LARAVEL_API_URL}/api/v1/reports/${id}/download`, {
+      headers: { Authorization: `Bearer ${getAuthToken() || ''}` },
+    })
+  } catch {
+    throw new ApiError('Laravel API is unreachable. Is the backend running?', 0)
+  }
+
+  if (!response.ok) {
+    let data = {}
+    try {
+      data = await response.json()
+    } catch {
+      // Keep the status-based message when the response is not JSON.
+    }
+
+    const message = data.message || `${response.status} ${response.statusText}`
+    throw new ApiError(message, response.status, data.errors || {})
+  }
+
+  return response.blob()
+}

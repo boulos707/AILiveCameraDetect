@@ -101,6 +101,83 @@ php artisan schedule:work
 
 You can also run `php artisan camera:sync-events` manually.
 
+## Automatic safety reports
+
+Laravel generates a PPE compliance report every 2 hours (scheduler) and stores it in PostgreSQL. Each report also gets a downloadable PDF.
+
+### What the report includes
+
+- Reporting window (default: last 2 hours)
+- Unique workers detected (distinct `temporary_worker_id` values seen in violation events during the window)
+- Unique workers with violations
+- Total violation events
+- Missing PPE counts: gloves, masks, hairnets
+- PPE compliance % per item: `(workers_detected - workers_missing_that_PPE) / workers_detected * 100`
+- Overall compliance % (average of glove/mask/hairnet compliance)
+- PDF report file path/reference
+
+### Duplicate-frame protection (no double counting)
+
+- Camera events are ingested through `POST /api/v1/ingest/violation-events` and deduped by a unique `event_key` (SHA-256 hash) in `violation_events` (`ViolationEventIngestService` + unique DB index). Repeated frames/events are ignored.
+- Report generation also dedupes by `event_key` when calculating metrics (`ReportService`) as a safety guard.
+- Result: repeated video frames do not create duplicate violation counts.
+
+### Scheduler / commands
+
+Run the scheduler (required for automatic 2-hour reports):
+
+```bash
+cd backend
+php artisan schedule:work
+```
+
+The scheduler (`backend/routes/console.php`) runs:
+- `camera:sync-events` every minute (polling recovery)
+- `reports:generate` every 2 hours (`withoutOverlapping`)
+
+Generate a report manually:
+
+```bash
+cd backend
+php artisan reports:generate
+php artisan reports:generate --hours=2
+php artisan reports:generate --hours=2 --at="2026-12-06 12:00:00"
+```
+
+After pulling this feature, install backend deps and run migrations:
+
+```bash
+cd backend
+composer install
+php artisan migrate
+```
+
+### Reports API (Sanctum auth required)
+
+- `GET /api/v1/reports` — report history (paginated)
+- `POST /api/v1/reports` — generate a report now (optional JSON: `hours`, `at`)
+- `GET /api/v1/reports/{report}` — report details
+- `GET /api/v1/reports/{report}/download` — download PDF
+
+### Frontend
+
+The React dashboard includes a **Reports** page (sidebar) with:
+- report history
+- latest compliance/count summary
+- “Generate report now” button
+- PDF download button per report
+
+### Report files / config
+
+PDFs are stored using Laravel storage (`config/camera.php`):
+
+```env
+REPORT_DISK=local          # defaults to EVIDENCE_DISK/local
+REPORT_DIRECTORY=reports   # default: reports
+```
+
+Generated PDF path is saved on the report record (`reports.pdf_path`).
+
 ## Default URLs
 
 | Service | URL |
@@ -117,6 +194,14 @@ Override the frontend URLs with `frontend/.env.local` (see `frontend/.env.exampl
 cd backend && php artisan test --compact
 cd camera-service && python -m unittest test_ingest -v
 cd frontend && npm run build
+```
+
+Useful report checks:
+
+```bash
+cd backend
+php artisan route:list --path=api/v1/reports
+php artisan reports:generate --hours=2
 ```
 
 ## Using MINGW64 / Git Bash

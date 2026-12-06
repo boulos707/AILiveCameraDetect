@@ -25,6 +25,7 @@ import {
   clearAuthToken,
   downloadReport,
   generateReport,
+  getAuthToken,
   getCurrentUser,
   getMonitoringStats,
   getReports,
@@ -339,7 +340,6 @@ function CurrentViolations({ violations, total, error, onViewHistory }) {
         <span className="count-badge">{total}</span>
       </header>
 
-      {!onGenerate && <p className="empty-state">Sign in from the sidebar to load and generate reports.</p>}
       {error && <p className="data-error" role="alert">{error}</p>}
 
       <div className="violation-list">
@@ -481,6 +481,7 @@ function ReportsPage({ reports, loading, error, onGenerate, generating, onDownlo
           {generating ? 'Generating...' : 'Generate report now'}
         </button>
       </div>
+      {!onGenerate && <p className="empty-state">Sign in from the sidebar to load and generate reports.</p>}
       {error && <p className="data-error" role="alert">{error}</p>}
       <section className="panel history-panel">
         <header className="panel-header">

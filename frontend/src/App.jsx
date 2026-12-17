@@ -9,6 +9,7 @@ import {
   Clock3,
   Hand,
   HardHat,
+  ImageUp,
   LayoutDashboard,
   MapPin,
   Menu,
@@ -20,7 +21,7 @@ import {
   Wind,
   X,
 } from 'lucide-react'
-import { getCameraStatus, startCamera, stopCamera } from './api/camera'
+import { checkImage, getCameraStatus, startCamera, stopCamera } from './api/camera'
 import {
   clearAuthToken,
   downloadReport,
@@ -39,6 +40,7 @@ import { CAMERA_STREAM_URL } from './config'
 
 const navItems = [
   { label: 'Live Monitoring', icon: Camera, page: 'monitoring' },
+  { label: 'Image Check', icon: ImageUp, page: 'image-check' },
   { label: 'Reports', icon: BarChart3, page: 'reports' },
 ]
 
@@ -522,6 +524,162 @@ function ReportsPage({ reports, loading, error, onGenerate, generating, onDownlo
     </div>
   )
 }
+function ImageCheckPage({ user, fileName, result, loading, error, onFile, onReset }) {
+  const detections = result?.detections || []
+  const violations = result?.violations || []
+  const missingPpe = result?.missing_ppe || []
+
+  return (
+    <div className="page-content">
+      <div className="page-intro">
+        <div>
+          <h2>Image PPE Check</h2>
+          <p>Upload a JPEG or PNG photo to check it with the same PPE models. Results are shown here only; they never enter live monitoring or reports.</p>
+        </div>
+        <button
+          type="button"
+          className="btn btn--stop"
+          onClick={onReset}
+          disabled={!fileName && !result && !error}
+        >
+          Clear
+        </button>
+      </div>
+
+      <section className="panel upload-panel">
+        <header className="panel-header">
+          <div className="panel-header__title">
+            <h2>Upload Image</h2>
+            <p>JPEG or PNG · up to 10 MB · maximum 4096 px</p>
+          </div>
+        </header>
+
+        <div className="upload-body">
+          {!user && (
+            <p className="data-error" role="alert">Sign in from the sidebar to check an image.</p>
+          )}
+
+          <label
+            className={`upload-zone ${loading ? 'upload-zone--busy' : ''}`}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault()
+              if (user && !loading) onFile(event.dataTransfer.files?.[0])
+            }}
+          >
+            <input
+              type="file"
+              accept="image/jpeg,image/png"
+              disabled={!user || loading}
+              onChange={(event) => onFile(event.target.files?.[0])}
+            />
+            <div className="upload-zone__icon"><ImageUp size={30} strokeWidth={1.7} /></div>
+            <h3>{fileName || 'Choose an image or drop it here'}</h3>
+            <p>Your photo is checked in memory and is not uploaded to the database.</p>
+            <span className="preview-tag">{loading ? 'CHECKING IMAGE…' : 'READY TO CHECK'}</span>
+          </label>
+
+          {error && <p className="data-error" role="alert">{error}</p>}
+        </div>
+      </section>
+
+      {result && (
+        <div className="image-result-grid">
+          <section className="panel result-image-panel">
+            <header className="panel-header">
+              <div className="panel-header__title">
+                <h2>Annotated Image</h2>
+                <p>{result.image_size?.width} × {result.image_size?.height} px</p>
+              </div>
+              <span className="count-badge">{violations.length}</span>
+            </header>
+            <div className="result-image-wrap">
+              <img className="result-image" src={result.annotated_image} alt="Annotated PPE check result" />
+            </div>
+            <div className="result-image-legend">
+              <span><i className="legend-dot legend-dot--present" /> Detected PPE</span>
+              <span><i className="legend-dot legend-dot--violation" /> Missing PPE</span>
+            </div>
+          </section>
+
+          <section className="panel result-summary-panel">
+            <header className="panel-header">
+              <div className="panel-header__title">
+                <h2>Detection Results</h2>
+                <p>One-off image analysis — no events were recorded</p>
+              </div>
+            </header>
+
+            <div className="result-summary-body">
+              <div className="summary-block">
+                <h3>Missing PPE summary</h3>
+                {missingPpe.length === 0 ? (
+                  <p className="empty-state">No missing PPE detected in this image.</p>
+                ) : (
+                  <div className="ppe-chips">
+                    {missingPpe.map((label) => {
+                      const { title, icon: Icon } = metaFor(label)
+                      return (
+                        <span className="ppe-chip" key={label}>
+                          <Icon size={14} /> {title}
+                          <b>{result.missing_ppe_counts?.[label] ?? 0}</b>
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="summary-block">
+                <h3>Detections ({detections.length})</h3>
+                {detections.length === 0 ? (
+                  <p className="empty-state">No PPE boxes were detected.</p>
+                ) : (
+                  <div className="detection-list">
+                    {detections.map((item, index) => (
+                      <article className="detection-row" key={`${item.label}-${index}`}>
+                        <span className="detection-row__label">{item.label}</span>
+                        <span className="confidence-tag">{Math.round(item.confidence * 100)}%</span>
+                        <span className="detection-row__box">
+                          [{item.box.x1}, {item.box.y1}, {item.box.x2}, {item.box.y2}]
+                        </span>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="summary-block">
+                <h3>Missing PPE detections ({violations.length})</h3>
+                {violations.length === 0 ? (
+                  <p className="empty-state">No violation boxes were drawn.</p>
+                ) : (
+                  <div className="detection-list">
+                    {violations.map((item, index) => {
+                      const { title, icon: Icon } = metaFor(item.label)
+                      return (
+                        <article className="detection-row detection-row--violation" key={`${item.label}-${index}`}>
+                          <span className="detection-row__label"><Icon size={14} /> {title}</span>
+                          <span className="confidence-tag">{Math.round(item.confidence * 100)}%</span>
+                          <span className="detection-row__box">
+                            [{item.box.x1}, {item.box.y1}, {item.box.x2}, {item.box.y2}]
+                          </span>
+                        </article>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <p className="controls-note">Live tracking, violation events, statistics, and two-hour reports are unaffected by this check.</p>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState('monitoring')
   const [isMonitoring, setIsMonitoring] = useState(false)
@@ -549,6 +707,11 @@ export default function App() {
   const [reportsError, setReportsError] = useState('')
   const [reportsLoading, setReportsLoading] = useState(false)
   const [generatingReport, setGeneratingReport] = useState(false)
+
+  const [imageFileName, setImageFileName] = useState('')
+  const [imageResult, setImageResult] = useState(null)
+  const [imageLoading, setImageLoading] = useState(false)
+  const [imageError, setImageError] = useState('')
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000)
@@ -634,6 +797,12 @@ export default function App() {
     return () => { active = false }
   }, [user, activePage])
 
+  const pageLabel = activePage === 'reports'
+    ? 'Reports'
+    : activePage === 'image-check'
+      ? 'Image Check'
+      : 'Live Monitoring'
+
   const time = now.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
@@ -676,6 +845,7 @@ export default function App() {
     setStats(null)
     setHistory({ data: [], current_page: 1, last_page: 1, total: 0 })
     setReports({ data: [], current_page: 1, last_page: 1, total: 0 })
+    resetImageCheck()
     setActivePage('monitoring')
   }
 
@@ -794,6 +964,40 @@ export default function App() {
     }
   }
 
+  function resetImageCheck() {
+    setImageFileName('')
+    setImageResult(null)
+    setImageError('')
+    setImageLoading(false)
+  }
+
+  async function handleImageFile(file) {
+    if (!file) return
+
+    setImageFileName(file.name)
+    setImageResult(null)
+    setImageError('')
+
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      setImageError('Choose a JPEG or PNG image.')
+      return
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setImageError('Image is larger than the 10 MB limit.')
+      return
+    }
+
+    setImageLoading(true)
+    try {
+      const data = await checkImage(file)
+      setImageResult(data)
+    } catch (error) {
+      setImageError(error.message)
+    } finally {
+      setImageLoading(false)
+    }
+  }
+
   function handleViewHistory() {
     setShowHistory(true)
     document.getElementById('violation-history')?.scrollIntoView({ behavior: 'smooth' })
@@ -851,8 +1055,8 @@ export default function App() {
               <Menu size={22} />
             </button>
             <div>
-              <p className="breadcrumb">Overview / {activePage === 'reports' ? 'Reports' : 'Live Monitoring'}</p>
-              <h1 className="topbar__title">{activePage === 'reports' ? 'Reports' : 'Live Monitoring'}</h1>
+              <p className="breadcrumb">Overview / {pageLabel}</p>
+              <h1 className="topbar__title">{pageLabel}</h1>
             </div>
           </div>
           <div className="topbar__right">
@@ -876,6 +1080,16 @@ export default function App() {
             onGenerate={user ? handleGenerateReport : null}
             generating={generatingReport}
             onDownload={handleDownloadReport}
+          />
+        ) : activePage === 'image-check' ? (
+          <ImageCheckPage
+            user={user}
+            fileName={imageFileName}
+            result={imageResult}
+            loading={imageLoading}
+            error={imageError}
+            onFile={handleImageFile}
+            onReset={resetImageCheck}
           />
         ) : (
         <div className="page-content">

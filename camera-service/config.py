@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -216,6 +217,12 @@ class IngestConfig:
     batch_size: int = 50
     camera_name: str = 'kitchen-camera-01'
     camera_location: str = 'Main kitchen'
+
+    @property
+    def auth_check_url(self) -> str:
+        """Laravel endpoint that validates the dashboard's Sanctum token."""
+        parsed = urlparse(self.url)
+        return f'{parsed.scheme}://{parsed.netloc}/api/v1/auth/me'
 
     def __post_init__(self) -> None:
         if not self.url.startswith(('http://', 'https://')):

@@ -471,7 +471,13 @@ class PPEDetector:
             for key, model, threshold, image_size in tasks
         ]
 
-    def predict(self, frame: np.ndarray) -> DetectionResult:
+    def predict(self, frame: np.ndarray, *, track: bool = True) -> DetectionResult:
+        """Detect PPE signals in one frame.
+
+        ``track=False`` is used for uploaded images: it skips ByteTrack and the
+        violation-event buffer entirely, so a one-off image cannot change live
+        worker IDs, events, or downstream Laravel reports.
+        """
         if not self.config.enabled:
             return DetectionResult()
 
@@ -540,7 +546,7 @@ class PPEDetector:
             detections=_suppress_duplicates(detection_tuple),
             violations=_resolve_overlapping_violations(violation_tuple),
         )
-        if not self.tracking.enabled:
+        if not track or not self.tracking.enabled:
             return result
         return self._track(result)
 

@@ -32,3 +32,19 @@ class ModelFrameworkUnavailableError(DetectionError):
 
 class ModelLoadError(DetectionError):
     """Existing YOLO weights could not be loaded."""
+
+
+class InvalidImageError(CameraServiceError):
+    """An uploaded image is malformed, unsupported, or too large."""
+
+
+class ImageProcessingError(CameraServiceError):
+    """An uploaded image could not be processed by the service."""
+
+
+class AuthenticationError(CameraServiceError):
+    """The dashboard request has no valid Sanctum bearer token."""
+
+
+class AuthenticationUnavailableError(CameraServiceError):
+    """Laravel could not be reached to validate the dashboard session."""
